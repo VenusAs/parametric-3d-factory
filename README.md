@@ -14,7 +14,7 @@
   <a href="./LICENSE"><img src="./media/badges/license.svg" alt="MIT 许可证" /></a>
 </p>
 
-[实机演示](#demo) · [零件示例](#parts) · [快速开始](#start) · [AI 建模](#ai) · [打印前检查](#checks) · [工作原理](#flow) · [部署与测试](#deploy) · [文档](#docs)
+[实机演示](#demo) · [零件示例](#parts) · [快速开始](#start) · [AI 生成实录](#ai) · [打印前检查](#checks) · [工作原理](#flow) · [部署与测试](#deploy) · [文档](#docs)
 
 </div>
 
@@ -114,6 +114,18 @@ result = (
 
 ## ✨ 用一句话或参考图建模
 
+> 请做一个外径 32 毫米、内径 14 毫米、厚度 4 毫米的平垫圈。
+
+![从输入一句话到生成平垫圈，切换草图视角、确认生成、旋转成品，最后导出 STEP 和 STL](./media/ai-generation.gif)
+
+点「预览形状与尺寸」，切到俯视图看孔是否居中，再从右视图核对厚度。点「确认并生成」后，AI 编写 CadQuery 脚本，工作台编译并检查实体。STEP 回读尺寸为 **32 × 32 × 4 mm**，STL 在三个不同高度测得的内径都是 **14 mm**。
+
+本次使用本地 Qwen3-4B-Instruct-2507，规划和生成共耗时约 82 秒。动图已剪短等待时间。
+
+[下载这次生成的平垫圈（CadQuery 源码、STEP、STL 和测量结果）](./media/models/ai-washer.zip?raw=true)
+
+### 换成自己的零件
+
 点「立即配置模型」，或打开[模型配置面板](http://127.0.0.1:3210/#model)。**AiHubMix、OpenRouter 和自定义聚合网关**可用一把能访问两个模型的密钥。选**官方直连**时，分别填写 OpenAI 和 Anthropic 的密钥。
 
 <details>
@@ -131,9 +143,7 @@ result = (
 
 </details>
 
-还用刚才的垫圈。让模型来写脚本时，在「设计需求」里输入这句话。
-
-> 做一个同心平垫圈，外径 32 mm，内径 14 mm，厚 4 mm，中心孔沿 Z 轴贯穿。
+手边有实物时，可以像下图这样附上不同视角的参考图。
 
 <p align="center">
   <a href="./media/reference.webp"><img src="./media/reference.webp" width="29%" alt="同一垫圈的斜视、俯视和右侧三张参考图" /></a>
