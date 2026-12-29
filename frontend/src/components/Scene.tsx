@@ -49,7 +49,14 @@ const viewVector = (a: CameraAction) => {
 };
 function Rig({ dims, command, part }: { dims: Vec3; command: CameraCommand; part: Part | null }) {
   const orbit = useRef<ComponentRef<typeof OrbitControls>>(null);
-  const { size, invalidate, get } = useThree();
+  const { size, invalidate, get, gl } = useThree();
+  const softwareRendering = useMemo(() => {
+    const context = gl.getContext();
+    const info = context.getExtension("WEBGL_debug_renderer_info");
+    if (!info) return false;
+    const renderer = context.getParameter(info.UNMASKED_RENDERER_WEBGL);
+    return typeof renderer === "string" && /SwiftShader|llvmpipe|softpipe|Software Rasterizer|Microsoft Basic Render Driver/i.test(renderer);
+  }, [gl]);
   const motion = useRef({
     changed: false,
     dragging: false,
@@ -93,10 +100,18 @@ function Rig({ dims, command, part }: { dims: Vec3; command: CameraCommand; part
     if (!sample.changed) return;
     sample.changed = false;
     if (sample.scale !== 1) return;
-    sample.slow = delta > 0.021 && delta < 2 ? sample.slow + 1 : 0;
-    if (sample.slow < 3) return;
-    sample.delay = T.MathUtils.clamp(delta * 2300, 220, 1050);
-    sample.scale = T.MathUtils.clamp(Math.sqrt(0.018 / delta), 0.38, 0.82);
+    // On a CPU rasterizer the first few full-size frames can stall a drag.
+    // Limit their pixel count immediately. Unknown devices still use frame timing.
+    const pixels = state.size.width * state.size.height * state.viewport.initialDpr ** 2;
+    if (softwareRendering && sample.dragging && pixels > 240_000) {
+      sample.scale = Math.max(0.38, Math.sqrt(160_000 / pixels));
+      sample.delay = 240;
+    } else {
+      sample.slow = delta > 0.021 && delta < 2 ? sample.slow + 1 : 0;
+      if (sample.slow < 3) return;
+      sample.delay = T.MathUtils.clamp(delta * 2300, 220, 1050);
+      sample.scale = T.MathUtils.clamp(Math.sqrt(0.018 / delta), 0.38, 0.82);
+    }
     state.setDpr(state.viewport.initialDpr * sample.scale);
     restoreAfterMotion();
   });
