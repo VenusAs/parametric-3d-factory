@@ -1,0 +1,10 @@
+# Use with docker-compose.yml and WEB_PORT=19273. Keep the trial's images
+# and named volumes separate from the default parametric3d deployment.
+name: factoryqa-cad
+services:
+  kernel:
+    image: factoryqa-cad-kernel:local
+  api:
+    image: factoryqa-cad-api:local
+  web:
+    image: factoryqa-cad-web:local

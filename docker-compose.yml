@@ -1,0 +1,137 @@
+name: parametric3d
+x-restricted: &restricted
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 128
+
+services:
+  kernel:
+    <<: *restricted
+    image: parametric3d-kernel:latest
+    build:
+      context: ./backend
+      target: kernel
+    network_mode: none
+    mem_limit: 4g
+    cpus: 3.0
+    volumes:
+      - cad-socket:/run/factory
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777"]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -S
+        - -c
+        - |
+          import asyncio, os, sys
+          from app.wire import ping
+          info = asyncio.run(ping(os.environ["KERNEL_SOCKET"]))
+          sys.exit(0 if info.get("cadquery") and info.get("trimesh") else 1)
+      start_period: 900s
+      interval: 25s
+      timeout: 15s
+      retries: 4
+  api:
+    <<: *restricted
+    image: parametric3d-api:latest
+    build:
+      context: ./backend
+      target: api
+    depends_on:
+      kernel:
+        condition: service_healthy
+    network_mode: ${API_NETWORK_MODE:-bridge}
+    mem_limit: 1g
+    environment:
+      KERNEL_SOCKET: /run/cad/cad.sock
+      LLM_ROUTING: ${LLM_ROUTING:-aihubmix}
+      PLANNER_MODEL: ${PLANNER_MODEL:-gpt-6.3-astra}
+      WORKER_MODEL: ${WORKER_MODEL:-claude-opus-5-6}
+      AIHUBMIX_API_KEY: ${AIHUBMIX_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CLAUDE_MAX_TOKENS: ${CLAUDE_MAX_TOKENS:-16384}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4.1}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-360}
+      LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-3}
+      LLM_STREAM: ${LLM_STREAM:-true}
+      LLM_JSON_MODE: ${LLM_JSON_MODE:-true}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:--1}
+      LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-0}
+      LLM_TOKEN_FIELD: ${LLM_TOKEN_FIELD:-max_tokens}
+      LLM_CONCURRENCY: ${LLM_CONCURRENCY:-2}
+      FACTORY_PASSWORD: ${FACTORY_PASSWORD:-}
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
+      RETENTION_DAYS: ${RETENTION_DAYS:-14}
+      MAX_REVISIONS: ${MAX_REVISIONS:-40}
+      STORAGE_LIMIT_MB: ${STORAGE_LIMIT_MB:-3000}
+      MAX_GENERATIONS_PER_HOUR: ${MAX_GENERATIONS_PER_HOUR:-30}
+      MAX_COMPILATIONS_PER_MINUTE: ${MAX_COMPILATIONS_PER_MINUTE:-45}
+    command: ["python","-m","uvicorn","app.main:app","--uds","/run/factory/api.sock","--no-access-log"]
+    volumes:
+      - cad-socket:/run/cad:ro
+      - api-socket:/run/factory
+      - artifacts:/store
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777"]
+    healthcheck:
+      # Probe the real API-to-kernel route without importing the HTTP client
+      # stack on every check. The API reports 503 if its CAD ping fails.
+      test:
+        - CMD
+        - python
+        - -IS
+        - -c
+        - |
+          import socket, sys
+          with socket.socket(socket.AF_UNIX) as client:
+              client.settimeout(5)
+              client.connect("/run/factory/api.sock")
+              client.sendall(b"GET /api/health HTTP/1.0\r\nHost: api\r\nConnection: close\r\n\r\n")
+              with client.makefile("rb") as stream:
+                  status = stream.readline(256).split()
+          sys.exit(0 if status[:2] in ([b"HTTP/1.0", b"200"], [b"HTTP/1.1", b"200"]) else 1)
+      interval: 25s
+      start_period: 100s
+      timeout: 10s
+      retries: 4
+  web:
+    <<: *restricted
+    image: parametric3d-web:latest
+    build:
+      context: ./frontend
+    mem_limit: 1g
+    environment:
+      FACTORY_API_SOCKET: /run/factory/api.sock
+    volumes:
+      - api-socket:/run/factory:ro
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777"]
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-3210}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      # Use bash builtins to avoid starting another Node runtime on a busy host.
+      test:
+        - CMD
+        - /bin/bash
+        - -ec
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/3000
+          printf 'GET /api/health HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' >&3
+          read -r proto code reason <&3
+          test "$$code" = 200
+      interval: 30s
+      start_period: 240s
+      timeout: 15s
+      retries: 4
+volumes:
+  cad-socket:
+  api-socket:
+  artifacts:
