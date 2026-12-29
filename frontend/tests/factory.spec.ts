@@ -2,6 +2,7 @@ import { reviewDesign } from "./review";
 import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import type { Part, Boot } from "../src/lib/types";
 import { captureBundle } from "./evidence";
 
@@ -91,6 +92,30 @@ test("a clean workbench shows prompt guidance and presets only fill the request"
   await expect(preview).toBeDisabled();
   await expect(page.locator(".empty-controls")).toBeVisible();
   expect(submissions).toEqual([]);
+});
+
+test("the README impeller compiles and changes from ten blades to twelve offline", async ({ page }) => {
+  const code = await readFile(join(__dirname, "../../examples/impeller.py"), "utf8");
+  await open(page);
+  await inputCode(page, code);
+  const blades = page.getByLabel("叶片数量数值", { exact: true });
+  await expect(blades).toHaveValue("10");
+  await expect(page.getByLabel("轮毂直径数值")).toHaveValue("28.0");
+  await expect(page.getByLabel("叶片厚度数值")).toHaveValue("2.4");
+  const first = await current(page);
+  expect(first.llm_calls).toBe(0);
+  expect(first.dfm.step_dimensions_mm).toEqual([96, 96, 26]);
+  await blades.fill("12");
+  await blades.press("Enter");
+  await expect.poll(async () => (await current(page)).id).not.toBe(first.id);
+  const tuned = await current(page);
+  expect(tuned.llm_calls).toBe(0);
+  expect(tuned.spec.params.blade_count).toBe(12);
+  expect(tuned.dfm.step_dimensions_mm).toEqual(first.dfm.step_dimensions_mm);
+  expect(tuned.dfm.volume_cm3).toBeGreaterThan(first.dfm.volume_cm3);
+  expect(tuned.dfm.mass_g).toBeGreaterThan(first.dfm.mass_g);
+  await exportAndCheck(page, "stl", tuned);
+  await exportAndCheck(page, "step", tuned);
 });
 
 test("live CAD editor, debounce, exports, stress, rollback, history and mobile", async ({ page }) => {

@@ -79,9 +79,13 @@ flowchart TB
 parametric-3d-factory/
 ├── .env.example                       # 环境变量配置模板（含 LLM、网络端口、密码、配额与限流默认值）
 ├── .gitignore                         # Git 忽略规则（排除 .env、.venv、node_modules、.work 等）
-├── README.md                          # 快速部署、真实模型接入、工作流与独立验收指南
+├── README.md                          # 工作台实景、快速部署与 AI 建模入口
+├── examples/
+│   ├── impeller.py                    # 首页演示的参数化叶轮
+│   └── washer.py                      # 同心平垫圈
 ├── docker-compose.yml                 # 三容器安全加固编排（kernel / api / web）与三组独立命名卷
 ├── docs/
+│   ├── guide.md                       # 使用、模型配置、接口、开发、验收与排障手册
 │   ├── verification.md                # 真实交付件推理、复编译、三引擎切片、截面测量与有限元实测报告
 │   ├── 01_产品需求文档_PRD.md         # 产品定位、业务流程、功能矩阵与演进路线
 │   ├── 02_技术架构与开发文档_TDD.md   # 系统架构、接口契约、数据结构与核心算法实现（本文档）
@@ -408,7 +412,7 @@ sequenceDiagram
 
 #### 4.3.4 `POST /api/build` — 核心参数化构建与重编译 SSE 流
 
-新设计和加强先向 `/api/plan` 提交需求，新设计可以附带最多 3 张按视角标记的 JPEG 数据。响应的 `plan` 事件给出 `data.plan`，包括 `id`、`version`、`request`、`spec` 和 `mesh`。图片只发给规划模型。单 API 进程最多缓存 48 份草图，同一会话最多 3 份，重启后失效。完成修改后使用最新的 `request` 和 `approval` 提交建模。原会话、版本、请求内容必须全部匹配，该方案只能消费一次。重复、过期或旧版本需要重新核对，禁止自动重发。旧浏览器直接调用 AI 构建接口时返回 428 并提示刷新。详见 [接口说明](../README.md)。
+新设计和加强先向 `/api/plan` 提交需求，新设计可以附带最多 3 张按视角标记的 JPEG 数据。响应的 `plan` 事件给出 `data.plan`，包括 `id`、`version`、`request`、`spec` 和 `mesh`。图片只发给规划模型。单 API 进程最多缓存 48 份草图，同一会话最多 3 份，重启后失效。完成修改后使用最新的 `request` 和 `approval` 提交建模。原会话、版本、请求内容必须全部匹配，该方案只能消费一次。重复、过期或旧版本需要重新核对，禁止自动重发。旧浏览器直接调用 AI 构建接口时返回 428 并提示刷新。详见 [接口说明](guide.md)。
 
 下列字段供构建请求使用，按模式执行的校验以 [pipeline.Build](../backend/app/pipeline.py) 为准。
 ```json

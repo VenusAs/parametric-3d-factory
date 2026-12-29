@@ -55,11 +55,11 @@ flowchart LR
 
 ### 1.3 分工与授权
 
-- 默认 `LLM_ROUTING=aihubmix`。可在[模型配置](../README.md#2-双模型接入与模型分工)为当前会话切换 AiHubMix、OpenRouter、官方直连或自定义聚合网关。三种网关使用 Chat Completions。官方直连时 Planner 走 OpenAI Chat Completions，Worker 走 Anthropic 原生 Messages，不传 `response_format`。
+- 默认 `LLM_ROUTING=aihubmix`。可在[模型配置](guide.md#2-双模型接入与模型分工)为当前会话切换 AiHubMix、OpenRouter、官方直连或自定义聚合网关。三种网关使用 Chat Completions。官方直连时 Planner 走 OpenAI Chat Completions，Worker 走 Anthropic 原生 Messages，不传 `response_format`。
 - 接入方式不改变模型分工。受限的圆角和位置修复需要 JSON 数值，也由 Worker 完成。快速连接测试只发送固定短请求，不使用本章设计提示词。
 - 网络失败按相同角色退避重试。服务身份不符或没有正确的终止标记时，不发布几何。配置、请求及上游响应的型号分别见 `routing.targets`、`model_calls[].model`、`model_calls[].reported_model`。
 - 滑块和手写代码默认不请求模型。用户单独开启失败自愈后才由 Worker 接收该操作的诊断。AiHubMix 模式跳过原单模型温度与 token 上限，Claude 的上限使用 `CLAUDE_MAX_TOKENS`。
-- 兼容模式和实际联测步骤见 [README](../README.md)。历史离线模型成绩只适用于原模型。
+- 兼容模式和实际联测步骤见 [使用手册](guide.md)。历史离线模型成绩只适用于原模型。
 
 ---
 
