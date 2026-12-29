@@ -11,7 +11,7 @@ FROM base AS api
 COPY api.txt ./
 RUN pip install --no-cache-dir --retries 5 --only-binary=:all: -r api.txt
 COPY app/__init__.py app/config.py app/connections.py app/session_keys.py app/model_checks.py app/model_identity.py app/backoff.py app/diagnostics.py app/failure_store.py app/hanger.py app/llm.py app/loads.py app/main.py app/pipeline.py app/provider.py app/sse.py app/store.py app/units.py app/strength.py app/wire.py ./app/
-COPY app/references.py app/sketch.py app/plans.py app/materials.py ./app/
+COPY app/references.py app/sketch.py app/plans.py app/materials.py app/gateway.py app/probe.py ./app/
 RUN chmod 0755 app && chmod 0644 app/*.py
 USER factory
 RUN python -c 'import app.main'

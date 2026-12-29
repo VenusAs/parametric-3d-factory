@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   AlertTriangle, CheckCircle2, CircleStop, Download, Eye, EyeOff, FlaskConical,
-  KeyRound, LoaderCircle, LockKeyhole, Play, RefreshCw, Save, Trash2,
+  KeyRound, LoaderCircle, LockKeyhole, Play, RefreshCw, Save, Trash2, Plug, ChevronDown, Ruler, CodeXml,
 } from "lucide-react";
-import type { CheckStage, ConnectionCheck } from "@/lib/types";
+import { providerLabels, providerNames, type CheckStage, type ConnectionCheck, type Connection, type ModelOptions, type ProviderName, type ProviderInput } from "@/lib/types";
 import type { Factory } from "@/lib/useFactory";
 import { cue } from "@/lib/Feedback";
 
@@ -84,226 +84,411 @@ function Report({ check }: { check: ConnectionCheck }) {
   );
 }
 
-export default function HubConnection({ factory: f }: { factory: Factory }) {
-  const { state, error, running, pending, change, refresh } = f.connection;
-  const input = useRef<HTMLInputElement>(null);
-  const submitted = useRef<string | null>(null);
-  const writing = useRef(false);
+type PanelProps = { factory: Factory; onUse: () => void };
+
+function KeyField({
+  label, id, input, saved, disabled, changed, invalid, action,
+}: {
+  label: string;
+  id: string;
+  input: RefObject<HTMLInputElement | null>;
+  saved: boolean;
+  disabled: boolean;
+  changed: (entered: boolean) => void;
+  invalid: boolean;
+  action?: React.ReactNode;
+}) {
   const [revealed, setRevealed] = useState(false);
-  const [entered, setEntered] = useState(false);
-  const [invalid, setInvalid] = useState("");
-  const [removing, setRemoving] = useState<"discard" | "forget" | null>(null);
-  const personal = state?.source === "session" || state?.source === "unavailable";
-  const configured = !!state?.model;
-  const candidate = state?.candidate;
-  const resuming = !!candidate && !entered;
-  const saving = pending === "configure" || pending === "stage";
-  const starting = pending === "configure" || pending === "retest" || pending === "resume" || pending === "restart";
-  const blocked = !state || !!pending || running;
-  const canStart = !blocked && !!f.boot?.kernel.ready && !f.busy && !f.waiting;
   useEffect(() => {
-    void refresh();
     const el = input.current;
-    const frame = requestAnimationFrame(() => {
-      if (window.location.hash === "#aihubmix" && window.matchMedia("(pointer: fine)").matches) {
-        el?.focus({ preventScroll: true });
-      }
-    });
     const mask = () => { if (document.hidden) setRevealed(false); };
     const clear = () => {
       if (el) el.value = "";
-      submitted.current = null;
-      setEntered(false);
       setRevealed(false);
     };
-    window.addEventListener("pagehide", clear);
     document.addEventListener("visibilitychange", mask);
+    window.addEventListener("pagehide", clear);
     return () => {
-      cancelAnimationFrame(frame);
       if (el) el.value = "";
-      window.removeEventListener("pagehide", clear);
       document.removeEventListener("visibilitychange", mask);
+      window.removeEventListener("pagehide", clear);
     };
-  }, [refresh]);
-  // A status read on reconnect can acknowledge a write whose HTTP reply
-  // never arrived. An edit or a different tab's receipt must not clear input.
+  }, [input]);
+  return (
+    <div className="provider-key">
+      <div className="key-label">
+        <label htmlFor={id}><KeyRound size={14} />{label}</label>
+        {action}
+      </div>
+      <div className="key-field">
+        <input ref={input} id={id} type={revealed ? "text" : "password"}
+          autoComplete="off" spellCheck={false} autoCapitalize="none" autoCorrect="off"
+          disabled={disabled} aria-invalid={invalid} aria-describedby={invalid ? "key-error" : "key-info"}
+          placeholder={saved ? "••••••••  已保存，留空沿用" : "粘贴 " + label}
+          onChange={(event) => {
+            changed(!!event.target.value);
+            if (!event.target.value) setRevealed(false);
+          }}
+        />
+        <button className="icon-button" type="button" disabled={disabled} aria-pressed={revealed}
+          aria-label={(revealed ? "隐藏密钥" : "显示密钥") + (id === "hub-key" ? "" : " · " + label)}
+          onClick={() => setRevealed(!revealed)}>
+          {revealed ? <EyeOff /> : <Eye />}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function options(state: Connection, name: ProviderName): ModelOptions {
+  const preset = state.presets[name];
+  const chosen = state.config.provider === name && state.config.base_url ? state.config : preset;
+  return {
+    base_url: chosen.base_url, planner_model: chosen.planner_model, worker_model: chosen.worker_model,
+    json_mode: chosen.json_mode, max_tokens: Math.min(chosen.max_tokens || preset.max_tokens, 65536),
+  };
+}
+
+const keyNames: Record<ProviderName, string> = {
+  aihubmix: "AiHubMix API Key", openrouter: "OpenRouter API Key",
+  direct: "OpenAI API Key", custom: "API Key",
+};
+
+function ProviderForm({ factory: f, state, onUse }: PanelProps & { state: Connection }) {
+  const { running, pending, change, clearError } = f.connection;
+  const active = state.config;
+  const initial = window.location.hash === "#aihubmix" || active.provider === "single"
+    ? "aihubmix" : active.provider;
+  const [name, setName] = useState<ProviderName>(initial);
+  const [fields, setFields] = useState(() => options(state, initial));
+  const [advanced, setAdvanced] = useState(false);
+  const [invalid, setInvalid] = useState("");
+  const [entered, setEntered] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
+  const [reset, setReset] = useState(0);
+  const input = useRef<HTMLInputElement>(null);
+  const second = useRef<HTMLInputElement>(null);
+  const writing = useRef(false);
+  const submitted = useRef<string | null>(null);
+  const personal = state.source === "session";
+  const sameAddress = active.base_url === fields.base_url.replace(/\/$/, "");
+  const reuse = personal && active.provider === name && sameAddress;
+  const locked = !!pending || running;
+  const direct = name === "direct";
+  const custom = name === "custom";
+  const legacy = name === "aihubmix" && state.routing.mode === "aihubmix";
+  const candidate = state.candidate;
+  const resuming = !!candidate && !entered;
+  const secure = window.isSecureContext;
+  const readyForCheck = secure && !!f.boot?.kernel.ready && !f.busy && !f.waiting && !locked;
+
+  function resetSecrets() {
+    if (input.current) input.current.value = "";
+    if (second.current) second.current.value = "";
+    submitted.current = null;
+    setEntered(false);
+    setReset((n) => n + 1);
+  }
+  function clearMessage() {
+    setInvalid("");
+    clearError();
+  }
+  function select(next: ProviderName) {
+    if (locked || name === next) return;
+    resetSecrets();
+    clearMessage();
+    setName(next);
+    setFields(options(state, next));
+    setDiscarding(false);
+  }
   useEffect(() => {
-    const receipt = candidate?.id;
-    if (!receipt || receipt !== submitted.current) return;
+    if (!["#aihubmix", "#model"].includes(window.location.hash)) return;
+    const frame = requestAnimationFrame(() => {
+      if (window.matchMedia("(pointer: fine)").matches) input.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  // A lost staging reply may be acknowledged by a later read. Never discard a newer edit.
+  useEffect(() => {
+    const id = candidate?.id;
+    if (!id || submitted.current !== id) return;
     queueMicrotask(() => {
-      if (submitted.current !== receipt || !input.current) return;
-      submitted.current = null;
-      input.current.value = "";
-      setEntered(false);
-      setRevealed(false);
+      if (submitted.current === id && input.current) resetSecrets();
     });
   }, [candidate?.id]);
-  async function submit(saveOnly = false) {
-    if (writing.current || blocked || (!saveOnly && !canStart) || removing) return;
-    const el = input.current;
-    const key = el?.value.trim() ?? "";
-    if (!window.isSecureContext) {
-      setInvalid("请用本机地址或 HTTPS 打开工作台后再提交。");
+
+  async function submit(action: "save" | "probe" | "stage" | "configure") {
+    if (writing.current || locked || discarding) return;
+    if (!secure) {
+      setInvalid("请通过 HTTPS 或本机回环地址提交密钥。");
       return;
     }
-    if (!saveOnly && !key && !entered && (candidate || configured)) {
-      void change(candidate ? "resume" : "retest");
+    const primary = input.current?.value ?? "";
+    const secondary = second.current?.value ?? "";
+    const oldCheck = action === "stage" || action === "configure";
+    if (oldCheck && action === "configure" && !primary && (candidate || state.model)) {
+      await change(candidate ? "resume" : "retest");
       return;
     }
-    if (!/^[!-~]{12,512}$/.test(key)) {
-      setInvalid("请输入完整的 AiHubMix 密钥，密钥中不能有空格或换行。");
-      el?.focus();
+    const validKey = (value: string) => (!oldCheck && reuse && !value) || /^[!-~]{12,512}$/.test(value);
+    const badFirst = !validKey(primary);
+    if (badFirst || (direct && !validKey(secondary))) {
+      setInvalid("请输入完整的 " + (badFirst ? keyNames[name] : "Anthropic API Key") + "，密钥中不能有空格或换行。");
+      (badFirst ? input : second).current?.focus();
       return;
     }
-    setRevealed(false);
-    setInvalid("");
-    // The password stays only in its field until the server acknowledges the
-    // encrypted write. A failed HTTP submission must not clear unsaved input.
-    // Guard before allocating a receipt. Two DOM clicks can arrive in the
-    // same render, before the pending flag disables the submit button.
+    if (!oldCheck) {
+      if (custom && (!/^https?:\/\/[^\s?#@]+$/i.test(fields.base_url) || fields.base_url.includes("\\"))) {
+        setInvalid("请填写网关 Base URL，不要包含凭据、空格、查询参数或片段。");
+        document.getElementById("gateway-url")?.focus();
+        return;
+      }
+      const models = [fields.planner_model, fields.worker_model];
+      if (models[0] === models[1] || !models.every((id) => /^[\w\d][\w./:@+-]{0,159}$/.test(id) && !id.toLowerCase().includes("sk-") && !id.includes(".."))) {
+        setAdvanced(true);
+        setInvalid("请分别填写有效的规划和编码模型 ID，不能使用同一型号。");
+        return;
+      }
+      if (!Number.isInteger(fields.max_tokens) || fields.max_tokens < 1 || fields.max_tokens > 65536) {
+        setAdvanced(true);
+        setInvalid("最大输出上限应为 1 到 65536 的整数。");
+        return;
+      }
+    }
+    clearMessage();
     writing.current = true;
     try {
       const receipt = crypto.randomUUID().replaceAll("-", "");
-      submitted.current = receipt;
-      const accepted = await change(saveOnly ? "stage" : "configure", key, receipt);
-      if (accepted && submitted.current === receipt && el && input.current === el) {
-        submitted.current = null;
-        el.value = "";
-        setEntered(false);
+      if (oldCheck) {
+        submitted.current = receipt;
+        const accepted = await change(action, { apiKey: primary, receipt });
+        if (accepted && submitted.current === receipt) resetSecrets();
+      } else {
+        // Only this POST holds the plaintext. No password is placed in React state.
+        const config: ProviderInput = { provider: name, ...fields };
+        if (primary) {
+          if (direct) config.openai_api_key = primary;
+          else config.api_key = primary;
+        }
+        if (direct && secondary) config.anthropic_api_key = secondary;
+        if (await change(action, { config, receipt })) onUse();
       }
     } finally {
       writing.current = false;
     }
   }
 
+  const selection = state.source === "none" ? "待配置" : state.source === "unavailable" ? "配置不可读" :
+    personal ? (active.checked ? "个人配置 · 测试通过" : "个人配置 · 未测试") : "服务器默认";
+  const activeName = active.provider === "single" ? "单模型" : providerLabels[active.provider];
   return (
-    <div className="hub-connection">
-      <form onSubmit={(event) => { event.preventDefault(); void submit(); }} autoComplete="off">
-        <div className="key-label">
-          <label htmlFor="hub-key"><KeyRound size={15} />AiHubMix API Key</label>
-          {entered ? (
-            <button type="button" className="text-button save-candidate" onClick={() => void submit(true)}
-              disabled={blocked || !!removing} title="仅加密暂存，不发起模型请求">
+    <>
+      <div className="provider-title">
+        <h3>模型配置</h3>
+        <span className={state.model ? "route-ready" : "route-missing"}>
+          {state.model ? activeName + " · " : ""}{selection}
+        </span>
+      </div>
+      <ol className="model-routes">
+        <li>
+          <strong><Ruler size={14} />尺寸规划 · OpenAI GPT</strong>
+          <code>{fields.planner_model || "填写规划模型 ID"}</code>
+        </li>
+        <li>
+          <strong><CodeXml size={15} />编码与修复 · Anthropic Claude</strong>
+          <code>{fields.worker_model || "填写编码模型 ID"}</code>
+        </li>
+      </ol>
+      <div className="provider-tabs" role="tablist" aria-label="模型接入方式" aria-disabled={locked}>
+        {providerNames.map((provider, index) => (
+          <button type="button" key={provider} role="tab" id={"tab-" + provider}
+            aria-selected={name === provider} aria-controls="provider-panel" tabIndex={name === provider ? 0 : -1}
+            disabled={locked} onClick={() => select(provider)} onKeyDown={(event) => {
+              const targets: Record<string, number> = { Home: 0, End: 3, ArrowLeft: index + 3, ArrowRight: index + 1 };
+              if (!(event.key in targets)) return;
+              event.preventDefault();
+              const next = providerNames[targets[event.key] % providerNames.length];
+              select(next);
+              document.getElementById("tab-" + next)?.focus();
+            }}>
+            {providerLabels[provider]}
+            <small aria-hidden="true">{provider === "direct" ? "双 Key" : "单 Key"}</small>
+          </button>
+        ))}
+      </div>
+      <form id="provider-panel" key={name} role="tabpanel" aria-labelledby={"tab-" + name}
+        onSubmit={(event) => { event.preventDefault(); void submit("probe"); }} autoComplete="off" noValidate>
+        {custom ? (
+          <label className="model-field">
+            网关 Base URL
+            <input id="gateway-url" type="url" maxLength={512} spellCheck={false}
+              value={fields.base_url} placeholder="https://api.example/v1" disabled={locked}
+              onChange={(event) => {
+                resetSecrets();
+                clearMessage();
+                setFields({ ...fields, base_url: event.target.value });
+              }} />
+            <small>适用于 OneAPI、NewAPI、LiteLLM 等。填写接口前缀，不含 /chat/completions。</small>
+          </label>
+        ) : (
+          <div className="provider-address">
+            <span>{fields.base_url}</span>
+            {direct && <span>{state.presets.direct.worker_url}</span>}
+          </div>
+        )}
+        {!secure && <p className="bad-text secure-note">
+          此 HTTP 页面仅供查看配置。请在服务器本机打开 127.0.0.1 或使用 HTTPS 提交密钥。
+        </p>}
+        <KeyField key={"first" + reset} label={keyNames[name]} id="hub-key"
+          input={input} saved={reuse} invalid={!!invalid} disabled={locked || !secure}
+          changed={(value) => {
+            submitted.current = null;
+            setEntered(value);
+            clearMessage();
+          }}
+          action={legacy && entered && (
+            <button type="button" className="text-button save-candidate" disabled={locked}
+              onClick={() => void submit("stage")} title="仅加密暂存，不调用模型">
               <Save size={13} />{pending === "stage" ? "正在暂存" : "仅暂存密钥"}
             </button>
-          ) : personal && !running ? (
-            <button className="text-button remove-key" type="button" disabled={blocked} onClick={() => setRemoving("forget")}>
-              <Trash2 size={13} />移除
-            </button>
-          ) : (
-            <code>AIHUBMIX_API_KEY</code>
-          )}
+          )} />
+        {direct && <KeyField key={"second" + reset} label="Anthropic API Key" id="anthropic-key"
+          input={second} saved={reuse} invalid={!!invalid} disabled={locked || !secure} changed={clearMessage} />}
+        {invalid && <p className="bad-text" role="alert" id="key-error">{invalid}</p>}
+        <p className="key-info" id="key-info">
+          <LockKeyhole size={13} />
+          {reuse ? "密钥已加密保存。留空沿用，重新输入可替换。" :
+            personal ? "接入方式或地址已变更，请重新输入密钥。原配置将在保存成功后替换。" :
+              direct ? "OpenAI 用于尺寸与公差规划，Anthropic 用于 CadQuery 编码与修复。密钥仅当前会话可用。" :
+                "一把密钥需能访问两个模型。服务端加密保存，仅当前浏览器会话可用。"}
+        </p>
+        {state.source === "unavailable" && <p className="bad-text">个人配置无法读取，请重新填写或清除。</p>}
+        <details className="advanced-models" open={advanced} onToggle={(e) => setAdvanced(e.currentTarget.open)}>
+          <summary>高级模型设置<ChevronDown size={15} /></summary>
+          <div className="advanced-fields">
+            {(["planner_model", "worker_model"] as const).map((field) => (
+              <label key={field} className="model-field">
+                {field === "planner_model" ? "规划模型 ID (Planner)" : "编码与修复模型 ID (Worker)"}
+                <input type="text" maxLength={160} value={fields[field]} spellCheck={false}
+                  disabled={locked} onChange={(event) => {
+                    clearMessage();
+                    setFields({ ...fields, [field]: event.target.value });
+                  }} />
+              </label>
+            ))}
+            <label className="json-switch">
+              <input type="checkbox" role="switch" checked={fields.json_mode} disabled={locked}
+                onChange={(event) => setFields({ ...fields, json_mode: event.target.checked })} />
+              JSON Mode
+            </label>
+            <label className="model-field">
+              {name === "aihubmix" || direct ? "Claude 最大输出上限" : "最大输出上限"} (Tokens)
+              <input type="number" inputMode="numeric" min="1" max="65536"
+                value={fields.max_tokens || ""} disabled={locked}
+                onChange={(event) => setFields({ ...fields, max_tokens: Number(event.target.value) })} />
+            </label>
+          </div>
+          {name === "openrouter" && <p>请按 OpenRouter 已授权的型号填写完整 ID，包括 openai/ 和 anthropic/ 前缀。</p>}
+        </details>
+        <p className="connection-terms">测试会向两个模型各发一次短请求，每次最多输出 16 个令牌，可能计费。直接保存不调用模型。</p>
+        <div className="connection-actions">
+          <button className="button primary" disabled={locked || !secure} type="submit">
+            {pending === "probe" ? <LoaderCircle className="spin" /> : <Plug />}
+            {pending === "probe" ? "正在测试双模型" : "测试连接并保存"}
+          </button>
+          <button className="button secondary" type="button" disabled={locked || !secure} onClick={() => void submit("save")}>
+            {pending === "save" ? <LoaderCircle className="spin" /> : <Save />}
+            {pending === "save" ? "正在保存" : "直接保存"}
+          </button>
         </div>
-        {candidate && !running && !removing && (
+        {legacy && !running && candidate && (
           <div className="pending-key">
             <div className="pending-key-head">
               <strong><LockKeyhole size={14} />密钥已加密暂存</strong>
-              <button type="button" className="text-button remove-key" disabled={blocked}
-                onClick={() => setRemoving("discard")}>清除暂存</button>
+              <button type="button" className="text-button remove-key" disabled={locked || !secure} onClick={() => setDiscarding(true)}>
+                清除暂存
+              </button>
             </div>
-            <p>仅当前浏览器可用，保留至 {new Date(candidate.expires * 1000).toLocaleString("zh-CN", {
+            <p>保留至 {new Date(candidate.expires * 1000).toLocaleString("zh-CN", {
               month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
-            })}。{configured ? "当前生效的配置保持不变。" : "通过联测后自动启用。"}</p>
-            {!!candidate.verified && <p>
-              {candidate.verified === 2 ? "两件样件已通过，继续时仅复核文件与配置。" : "垫圈已通过，复核后只需完成圆角修复。"}
-            </p>}
-          </div>
-        )}
-        {removing && (
-          <div className="remove-confirm">
-            <p>{removing === "discard" ? "清除暂存密钥和联测进度？当前生效的配置不会变更。"
-              : "移除当前会话的密钥和暂存记录？后续生成将使用服务器默认配置。"}</p>
-            <div>
-              <button type="button" className="button secondary" onClick={() => setRemoving(null)}>取消</button>
-              <button type="button" className="button secondary remove-key" disabled={blocked} onClick={() => {
-                setRemoving(null);
-                void change(removing);
-              }}>{removing === "discard" ? "确认清除" : "确认移除"}</button>
-            </div>
-          </div>
-        )}
-        <div className="key-field">
-          <input
-            ref={input}
-            id="hub-key"
-            type={revealed ? "text" : "password"}
-            placeholder={candidate ? "无需重填，粘贴新密钥可替换暂存" : configured ?
-              "密钥已配置，粘贴新密钥可更换" : "在此粘贴 AiHubMix API Key"}
-            autoComplete="off"
-            spellCheck={false}
-            autoCapitalize="none"
-            autoCorrect="off"
-            disabled={!!pending || running || !!removing}
-            aria-describedby={invalid ? "key-error" : "key-info"}
-            aria-invalid={!!invalid}
-            onChange={(e) => {
-              submitted.current = null;
-              setEntered(!!e.target.value);
-              setInvalid("");
-              if (!e.target.value) setRevealed(false);
-            }}
-          />
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={revealed ? "隐藏密钥" : "显示密钥"}
-            aria-pressed={revealed}
-            disabled={!entered || blocked || !!removing}
-            onClick={() => setRevealed((v) => !v)}
-          >
-            {revealed ? <EyeOff /> : <Eye />}
-          </button>
-        </div>
-        {invalid && <p className="bad-text" role="alert" id="key-error">{invalid}</p>}
-        {state?.source === "unavailable" && <p className="bad-text">已保存的密钥无法读取，请重新填写或移除。</p>}
-        <p className="key-info" id="key-info">
-          <LockKeyhole size={13} />
-          {resuming ? "继续联测使用暂存密钥，刷新不会自动提交。" : configured && !entered
-            ? personal ? "当前会话正在使用加密保存的密钥。" : "正在使用服务器默认密钥。"
-            : candidate ? "提交新密钥会替换暂存密钥，并从头联测。"
-              : "提交后在服务端加密暂存 7 天，失败可继续。仅暂存不计费。"}
-        </p>
-        {!running && !removing && (
-          <>
-            <p className="connection-terms">
-              {resuming && candidate?.verified === 2 ? "复核已生成样件，通过后自动启用，无需新的模型请求。" :
-                <>联测只用标准样件，<strong>按模型用量计费</strong>。通过后自动热重载。</>}
-            </p>
-            <div className="connection-actions">
-              <button className="button primary" disabled={!canStart || (!entered && !configured && !candidate)} type="submit">
-                {starting ? <LoaderCircle className="spin" /> : <Play />}
-                {starting ? (saving ? "暂存并启动联测" : "正在提交联测") : resuming ?
-                  (candidate?.verified === 2 ? "复核并启用" : "继续联测") : configured && !entered ? "重新联测" : "确认并联测"}
+            })}。继续联测将复用已完成的样件，保存新配置会清除暂存。</p>
+            {discarding ? (
+              <div className="remove-confirm">
+                <p>清除暂存密钥和联测进度？当前配置不会变更。</p>
+                <div>
+                  <button type="button" className="button secondary" onClick={() => setDiscarding(false)}>取消</button>
+                  <button type="button" className="button secondary remove-key" disabled={locked} onClick={() => {
+                    setDiscarding(false);
+                    void change("discard");
+                  }}>确认清除</button>
+                </div>
+              </div>
+            ) : resuming && (
+              <button type="button" className="text-button restart-check" disabled={!readyForCheck}
+                onClick={() => void submit("configure")}>
+                <Play size={13} />{candidate.verified === 2 ? "复核并启用" : "继续联测"}
               </button>
-              <button className="button secondary" type="button" disabled={!canStart} onClick={() => {
-                setInvalid("");
-                void change("local");
-              }}>
-                <FlaskConical />仅测本地
-              </button>
-            </div>
-            {resuming && !!candidate?.verified && state?.check?.status === "failed" && (
-              <button type="button" disabled={!canStart} className="text-button restart-check"
+            )}
+            {resuming && !!candidate.verified && state.check?.status === "failed" && (
+              <button type="button" disabled={!readyForCheck} className="text-button restart-check"
                 onClick={() => void change("restart")}>放弃进度并从头联测（计费）</button>
             )}
-            {f.busy || f.waiting ? <p>请在当前构建结束后启动联测。</p> :
-              !f.boot?.kernel.ready ? <p className="bad-text">请先恢复 CAD 服务。</p> : null}
-          </>
+          </div>
+        )}
+        {legacy && !running && !resuming && (
+          <details className="sample-check">
+            <summary>可选 · AiHubMix 标准样件联测</summary>
+            <p>使用已生效的 Astra 与 Opus 型号，或将新密钥加密暂存 7 天。生成垫圈并验证圆角自愈，按模型用量计费。通过后启用密钥。</p>
+            <button type="button" className="text-button" disabled={!readyForCheck || (!entered && !state.model)}
+              onClick={() => void submit("configure")}>
+              <Play size={13} />{!entered && state.model ? "重新联测" : "确认并联测"}
+            </button>
+          </details>
         )}
       </form>
+      <div className="connection-tools">
+        <button className="text-button" type="button" disabled={!readyForCheck} onClick={() => {
+          clearMessage();
+          void change("local");
+        }}><FlaskConical size={15} />仅测本地</button>
+        {(personal || state.source === "unavailable") && (
+          <button type="button" className="text-button remove-key" disabled={locked || !secure}
+            title="清除个人密钥并恢复服务器默认模型" onClick={() => void change("forget")}>
+            <Trash2 size={14} />清除个人配置
+          </button>
+        )}
+      </div>
+    </>
+  );
+}
+
+export default function HubConnection({ factory: f, onUse }: PanelProps) {
+  const { state, error, running, pending, refresh, change } = f.connection;
+  const diagnostic = useRef<HTMLDivElement>(null);
+  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    if (error) diagnostic.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
+  return (
+    <section aria-label="模型分工" className="model-routing hub-connection">
+      {state ? (
+        <ProviderForm key={state.config.revision ?? state.source} factory={f} state={state} onUse={onUse} />
+      ) : !error && <p role="status">正在加载模型配置…</p>}
       {error && (
-        <div className="connection-error" role="alert">
+        <div ref={diagnostic} className="connection-error" role="alert">
           {error}
-          <button type="button" className="text-button" onClick={() => void refresh()}><RefreshCw />重新查询</button>
+          <button type="button" className="text-button" onClick={() => void refresh()}>
+            <RefreshCw size={14} />重新查询
+          </button>
         </div>
       )}
       {state?.check && <Report check={state.check} />}
       {running && (
         <button type="button" className="button secondary stop-connection" onClick={() => void change("cancel")}
-          disabled={!!pending || state?.check?.stage === "save"}>
+          disabled={!window.isSecureContext || !!pending || state?.check?.stage === "save"}>
           <CircleStop />{pending === "cancel" ? "正在取消" : "停止本次联测"}
         </button>
       )}
-    </div>
+    </section>
   );
 }

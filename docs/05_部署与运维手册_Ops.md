@@ -113,11 +113,15 @@
 
 ### 2.3 部署用 `.env` 模板
 
-#### 浏览器个人密钥
+#### 浏览器个人配置
 
-只在本机回环地址或同源 HTTPS 下开放提交。反向代理须保留外部 Host、Origin 和 Sec-Fetch-Site，关闭正文、Cookie 和授权头记录。公网部署开启工作台口令、HTTPS 和安全 Cookie。点击「确认并联测」会产生真实模型请求，验证通过才激活。用户可以通过面板移除个人密钥，届时恢复服务器默认配置。失去原 Cookie 或修改工作台签名材料后需重新设置。个人密钥有效期和 Cookie 寿命相同，为 `max(30, RETENTION_DAYS)` 天，按各自写入时间起算，以先过期者为准。
+打开[模型配置](http://127.0.0.1:3210/#model)可选 AiHubMix、OpenRouter、官方直连或自定义聚合网关。「测试连接并保存」向两款模型各发一次短请求，可能计费。「直接保存」不调用上游。更换接入方式或地址需要重新输入密钥，个人配置优先于所有服务器路由，包括 `single`。点击「清除个人配置」恢复服务器默认值，无需重建容器。
 
-服务端在 SQLite 中保存 Fernet 密文，解密需要签名材料与当前有效 Cookie。备份卷按机密处理。联测进度和最近一次结果由单个 API 进程维护，服务重启后进度与下载入口失效，已通过的个人密钥可用原会话恢复。容器重启前先等待进行中的联测结束。
+只在本机回环地址或同源 HTTPS 下开放提交。反向代理须保留外部 Host、Origin 和 Sec-Fetch-Site，关闭正文、Cookie 和授权头记录。公网部署开启工作台口令、HTTPS 和安全 Cookie。通过局域网 HTTP 访问时可查看配置面板，提交凭据请改用 HTTPS。
+
+自定义网关只接受无凭据、无查询参数和无片段的 HTTP(S) 地址。建议使用可信 HTTPS 服务。Docker 中使用 `http://host.docker.internal:4000/v1` 等地址访问宿主机上对容器网络开放的服务。容器中的回环地址仅指容器自身。不要将密钥写在网关 URL 里。
+
+SQLite 中的个人配置为 Fernet 密文，解密需要签名材料与当前有效 Cookie。备份卷按机密处理。配置和 Cookie 各自的期限为 `max(30, RETENTION_DAYS)` 天，以先过期者为准。失去原 Cookie 或修改签名材料后需重新设置。AiHubMix 暂存密钥和已复核样件的续测信息保留 7 天。运行中的联测由单个 API 进程维护，重启前请等待它结束。
 
 #### 模板 A 使用 AiHubMix 调用 Astra 和 Opus
 
@@ -192,7 +196,7 @@ test -f docker-compose.yml
 # 2. 初始化环境变量并收紧文件读写权限（若已有 .env 则保留原配置）
 test -f .env || cp .env.example .env
 chmod 600 .env
-# 个人密钥在工作台 /#aihubmix 填写。需要服务器默认密钥时才设置 .env 的 AIHUBMIX_API_KEY
+# 个人配置在工作台 /#model 填写。需要 AiHubMix 服务器默认密钥时才设置 .env 中的 AIHUBMIX_API_KEY
 
 # 3. （可选，仅本机 Ollama 模式执行）拉取权重并按 ops/Modelfile 创建定制推理模型
 # ollama pull qwen3:4b-instruct-2507-q4_K_M
@@ -439,14 +443,14 @@ docker compose logs api kernel | grep -iE "error|exception|traceback|exited"
   2. 国内网络构建缓慢时，可在构建命令中传入镜像源参数：`docker compose build --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple`。
   3. 切勿为了跳过等待而禁用沙盒或删除 `depends_on: service_healthy`。
 
-### FAQ-02：工作台底部显示“引擎在线”，但左栏提示“连接模型以启用 AI 生成”（或改了 `.env` 密钥未生效）
+### FAQ-02：工作台底部显示“引擎在线”，但首页仍提示“第一步：连接 AI 模型”（或改了 `.env` 密钥未生效）
 - **故障现象**：`/api/health` 返回 `{"ready": true, "cadquery": "2.8.0", "trimesh": "5.2.6", "llm_configured": false}`，或更换模型供应商后仍请求旧模型。
 - **排查命令**：
   ```bash
   python3 tools/verify_models.py
   ```
 - **根因与解决方案**：
-  1. 在原浏览器的「工作台与引擎」里填写密钥或点「重新联测」，确认授权涵盖两个指定模型。个人密钥通过后自动生效。若需为所有会话设置默认密钥，检查根目录 .env 的 `AIHUBMIX_API_KEY` 并继续下一步。保留本地 CAD 功能无需密钥。
+  1. 在原浏览器的「工作台与引擎」确认接入方式和两个模型 ID。点「测试连接并保存」检查授权和服务地址。若需要使用服务器默认值，先点「清除个人配置」，再核对根目录 `.env` 的路由及对应密钥。保留本地 CAD 功能无需密钥。
   2. Docker 容器环境变量仅在容器创建时注入，普通 `docker compose restart api` **不会**重新读取 `.env`！修改 `.env` 后必须执行：
      ```bash
      docker compose up -d --force-recreate --no-deps api

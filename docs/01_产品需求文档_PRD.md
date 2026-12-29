@@ -53,7 +53,7 @@ flowchart TD
     Boot --> EntryChoice{"选择输入方式"}
 
     EntryChoice -->|"输入自然语言或改写预设场景"| CheckLLM{"llm_configured 是否就绪"}
-    CheckLLM -->|"未配置密钥"| PromptConfig["弹出工作台与引擎面板提示配置 .env"]
+    CheckLLM -->|"未配置密钥"| PromptConfig["打开工作台与引擎，选择双模型接入方式"]
     CheckLLM -->|"已配置真实模型"| Stage1["阶段 1: 工程参数解析 (SPEC_PROMPT + JSON Mode)"]
 
     Stage1 --> Reconcile["units.py 显式单位换算与特征计数核对 (生成 spec.corrections)"]
@@ -117,7 +117,9 @@ flowchart TD
 
 #### 3.2.1 代码库真实环境变量映射（参见 `config.py` 与 `provider.py`）
 
-默认通过 AiHubMix 调用两款模型。由 API 按阶段选择型号，两个阶段共用一个密钥和固定的 `https://aihubmix.com/v1/chat/completions` 地址。在「工作台与引擎」的 AiHubMix 面板中输入个人密钥，点击「确认并联测」后开始使用标准样件验证。联测通过才为当前会话加密保存并热重载，失败或取消保留原配置。页面只读取配置状态、型号与联测结果，接口不回传密钥。也可选用「仅测本地」验证 CAD 服务。
+新会话若未配置模型且几何内核在线，空热床先突出「立即配置模型」，下方保留可跳过 AI 的脚本入口。配置生效后第二步高亮，光标移到「设计需求」。已有配置或私有历史的会话可以继续设计。
+
+「工作台与引擎」始终提供 AiHubMix、OpenRouter、官方直连及自定义聚合网关。官方直连分别输入 OpenAI 与 Anthropic 密钥，另三种共用一把具备双模型权限的密钥。规划与编码模型 ID、JSON Mode 和输出上限可在「高级模型设置」调整。测试两端成功后保存，也可直接保存并标记未测试。失败不替换已有配置。清除个人配置后恢复以下服务器默认值，包括原有单模型模式。详见[模型接入](../README.md#2-双模型接入与模型分工)。
 
 | 环境变量名 | `config.py` 字段 | 类型与约束 | 默认值 | 流水线作用说明 |
 | --- | --- | --- | --- | --- |

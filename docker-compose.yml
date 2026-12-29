@@ -45,6 +45,8 @@ services:
       kernel:
         condition: service_healthy
     network_mode: ${API_NETWORK_MODE:-bridge}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     mem_limit: 1g
     environment:
       KERNEL_SOCKET: /run/cad/cad.sock

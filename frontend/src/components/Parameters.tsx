@@ -1,5 +1,5 @@
 "use client";
-import { memo, useSyncExternalStore, useRef, useState, type CSSProperties } from "react";
+import { memo, useSyncExternalStore, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   Cable,
   ChevronRight,
@@ -260,12 +260,14 @@ function Controls({
 }
 export default function Parameters({
   factory: f,
+  onboarding,
   generate,
   strengthen,
   openSettings,
   showSpec,
 }: {
   factory: Factory;
+  onboarding?: ReactNode;
   generate: () => void;
   strengthen: () => void;
   openSettings: () => void;
@@ -284,6 +286,7 @@ export default function Parameters({
   const params = (locked && f.spec ? f.spec.params : f.part?.spec.params) ?? {};
   return (
     <aside className="parameters panel scroll-panel" aria-label="设计与参数">
+      {onboarding}
       <section className="prompt-section">
         <div className="section-heading">
           <h2>
@@ -397,12 +400,10 @@ export default function Parameters({
         {!generating && <p className="review-hint">
           {pending ? "方案待确认，尚未创建新版本" : "AI 预览按用量计费，确认草图后再生成打印件"}
         </p>}
-        {f.boot && (!ready || !f.boot.model || f.connection.running) && (
+        {f.boot && (!ready || (!f.boot.model && !onboarding) || f.connection.running) && (
           <button className="setup-hint" onClick={openSettings}>
             {!ready ? <TriangleAlert size={14} /> : <KeyRound size={14} />}
-            {!ready ? "CAD 服务暂不可用" : f.connection.running ? "查看联测进度" :
-              f.connection.state?.candidate ? "密钥已暂存，继续联测" :
-              f.boot.routing?.mode === "aihubmix" ? "填写 AiHubMix API Key" : "连接模型以启用 AI 生成"}
+            {!ready ? "CAD 服务暂不可用" : f.connection.running ? "查看联测进度" : "配置 AI 模型"}
             <ChevronRight size={14} />
           </button>
         )}

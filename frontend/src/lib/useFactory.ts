@@ -103,9 +103,9 @@ export function useFactory() {
   }, []);
   const applyConnection = useCallback(({ model, routing }: Connection) => {
     // Refresh model credentials without re-opening the latest design or losing unsaved parameters.
-    setBoot((prev) => prev && prev.model !== model ? { ...prev, model, routing } : prev);
+    setBoot((prev) => prev && { ...prev, model, routing });
   }, []);
-  const connection = useConnection(boot?.routing?.mode === "aihubmix", applyConnection, toast);
+  const connection = useConnection(!!boot && !locked, applyConnection, toast);
   const failures = useFailures(!!boot && !locked);
   const refreshFailures = failures.refresh;
   useEffect(() => {

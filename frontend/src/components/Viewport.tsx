@@ -46,6 +46,7 @@ type Props = {
   editPrompt: () => void;
   openEditor: () => void;
   openSettings: () => void;
+  guideInDesign: boolean;
   mode: ViewMode;
   setMode: (v: ViewMode) => void;
   heat: HeatMode;
@@ -89,6 +90,7 @@ export default function Viewport({
   editPrompt,
   openEditor,
   openSettings,
+  guideInDesign,
 }: Props) {
   const { part } = f;
   const [material, setMaterial] = useState<MaterialName>("orange");
@@ -287,7 +289,7 @@ export default function Viewport({
           <span>von Mises</span>
         </div>
       )}
-      {!active &&
+      {!active && !guideInDesign &&
         !problem &&
         (loading || !f.boot ? (
           <div className="empty-viewport">

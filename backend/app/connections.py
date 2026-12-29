@@ -1,4 +1,4 @@
-"""Session-scoped AiHubMix settings and real, cancellable CAD acceptance runs."""
+"""Session-scoped model settings and real, cancellable CAD acceptance runs."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, m
 
 from . import model_checks as checks
 from . import wire
-from .config import MODEL_ROLES, Settings
+from .config import MODEL_ROLES, PRESETS, SessionProviderConfig, Settings
 from .pipeline import Build, Pipeline
 from .provider import IDENTITY_ERRORS
 from .session_keys import Candidate, PendingChanged, SessionKeys
@@ -31,9 +31,22 @@ MAX_HISTORY = 256
 class ConnectionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
     action: Literal[
-        "configure", "stage", "resume", "restart", "discard", "retest", "local", "cancel", "forget"
+        "save",
+        "probe",
+        "configure",
+        "stage",
+        "resume",
+        "restart",
+        "discard",
+        "retest",
+        "local",
+        "cancel",
+        "forget",
     ]
     previous: str | None = Field(pattern="^[a-f0-9]{32}$")
+    config: SessionProviderConfig | None = None
+    revision: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
+    next_revision: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
     api_key: SecretStr | None = None
     # Old clients promised one-shot testing without storage on failure.
     retain: bool = False
@@ -54,6 +67,11 @@ class ConnectionRequest(BaseModel):
 
     @model_validator(mode="after")
     def check_fields(self):
+        updating = self.action in {"save", "probe"}
+        if updating != (self.config is not None) or (
+            self.next_revision is not None and (not updating or self.next_revision == self.revision)
+        ):
+            raise ValueError("模型配置或提交标识无效，请重新打开面板。")
         if (self.action in {"configure", "stage"}) != (self.api_key is not None):
             raise ValueError("仅在确认更换密钥时提交 AiHubMix API Key。")
         if self.retain and self.action != "configure":
@@ -144,12 +162,15 @@ class Connections:
         self.runs: OrderedDict[str, Run] = OrderedDict()
         self.tasks: dict[str, asyncio.Task] = {}
         self.changing: set[str] = set()
+        self.probing: set[str] = set()
 
     def snapshot(self, owner: str, cfg: Settings, source: str, candidate: dict | None) -> dict:
         run = self.runs.get(owner)
         return {
             "source": source,
             "routing": cfg.routing_info(),
+            "config": cfg.public_config(),
+            "presets": PRESETS,
             "model": cfg.model_summary,
             "candidate": candidate,
             "check": run.public() if run else None,

@@ -1,4 +1,4 @@
-"""Encrypted, session-bound active and pending AiHubMix credentials."""
+"""Encrypted dual-model settings and legacy AiHubMix credentials bound to a browser session."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from pydantic import SecretStr
 
 from . import model_checks as checks
-from .config import Settings
+from .config import SessionProviderConfig, Settings
 from .store import Store
 
 PENDING_TTL = 7 * 86400
@@ -23,6 +23,10 @@ PENDING_TTL = 7 * 86400
 
 class PendingChanged(Exception):
     """A stale tab must not start a paid job or change a different candidate."""
+
+
+class ConfigChanged(Exception):
+    """A different tab has changed the active provider."""
 
 
 @dataclass(frozen=True)
@@ -42,6 +46,9 @@ class SessionKeys:
         self.signing = signing
         self.max_age = max(30, cfg.retention_days) * 86400
         with store.database() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS session_configs (
+                owner TEXT PRIMARY KEY, revision TEXT NOT NULL, encrypted BLOB NOT NULL, expires INTEGER NOT NULL
+            )""")
             db.execute("""CREATE TABLE IF NOT EXISTS aihubmix_keys (
                 owner TEXT PRIMARY KEY, encrypted BLOB NOT NULL, expires INTEGER NOT NULL
             )""")
@@ -51,6 +58,7 @@ class SessionKeys:
             )""")
             db.execute("DELETE FROM aihubmix_keys WHERE expires <= ?", (int(time.time()),))
             db.execute("DELETE FROM aihubmix_pending WHERE expires <= ?", (int(time.time()),))
+            db.execute("DELETE FROM session_configs WHERE expires <= ?", (int(time.time()),))
 
     def cipher(self, cookie: str, candidate_id: str | None = None) -> Fernet:
         # The database only contains a hash of the session ID. Never save the cookie here.
@@ -135,21 +143,101 @@ class SessionKeys:
             if not result.rowcount:
                 raise PendingChanged
 
+    def _config_cipher(self, cookie: str, revision: str) -> Fernet:
+        material = hmac.digest(
+            self.signing,
+            b"factory/provider/v1\0" + revision.encode("ascii") + b"\0" + cookie.encode("ascii"),
+            "sha256",
+        )
+        return Fernet(base64.urlsafe_b64encode(material))
+
+    def _open_config(self, row: sqlite3.Row, cookie: str) -> Settings:
+        revision = row["revision"]
+        data = json.loads(self._config_cipher(cookie, revision).decrypt(bytes(row["encrypted"])))
+        if data["expires"] != row["expires"] or not isinstance(data["checked"], bool):
+            raise ValueError("会话配置已损坏。")
+        config = SessionProviderConfig.model_validate(data["config"])
+        return config.settings(self.cfg, revision, data["checked"])
+
     def load(self, owner: str, cookie: str) -> tuple[Settings, str]:
-        if self.cfg.llm_routing != "aihubmix":
-            return self.cfg, "environment" if self.cfg.configured else "none"
+        now = int(time.time())
         with self.store.database() as db:
             row = db.execute(
-                "SELECT encrypted FROM aihubmix_keys WHERE owner=? AND expires>?", (owner, int(time.time()))
+                "SELECT revision,encrypted,expires FROM session_configs WHERE owner=? AND expires>?",
+                (owner, now),
             ).fetchone()
-        if row is None:
-            return self.cfg, "environment" if self.cfg.configured else "none"
+            old = (
+                None
+                if row
+                else db.execute(
+                    "SELECT encrypted FROM aihubmix_keys WHERE owner=? AND expires>?", (owner, now)
+                ).fetchone()
+            )
         try:
-            key = self.cipher(cookie).decrypt(bytes(row["encrypted"])).decode("ascii")
-        except (InvalidToken, ValueError, TypeError):
-            # Never bill an environment key when the selected personal key cannot be read.
-            return self.cfg.model_copy(update={"aihubmix_api_key": SecretStr("")}), "unavailable"
-        return self.cfg.model_copy(update={"aihubmix_api_key": SecretStr(key)}), "session"
+            if row:
+                return self._open_config(row, cookie), "session"
+            if old:
+                key = self.cipher(cookie).decrypt(bytes(old["encrypted"])).decode("ascii")
+                # Existing verified AiHubMix rows remain usable until replaced or cleared.
+                if self.cfg.llm_routing == "aihubmix":
+                    return self.cfg.model_copy(update={"aihubmix_api_key": SecretStr(key)}), "session"
+                legacy = SessionProviderConfig(provider="aihubmix", api_key=SecretStr(key))
+                return legacy.settings(self.cfg, None, True), "session"
+        except (InvalidToken, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            # A corrupt personal record must never silently bill an environment credential.
+            inactive = self.cfg.model_copy(
+                update={
+                    name: SecretStr("")
+                    for name in ("aihubmix_api_key", "openai_api_key", "anthropic_api_key", "llm_api_key")
+                }
+            )
+            if row:
+                inactive._revision = row["revision"]
+            return inactive, "unavailable"
+        return self.cfg, "environment" if self.cfg.configured else "none"
+
+    def _match_revision(self, db: sqlite3.Connection, owner: str, previous: str | None):
+        row = db.execute(
+            "SELECT revision FROM session_configs WHERE owner=? AND expires>?", (owner, int(time.time()))
+        ).fetchone()
+        if (row["revision"] if row else None) != previous:
+            raise ConfigChanged
+
+    def save_config(
+        self,
+        owner: str,
+        cookie: str,
+        config: SessionProviderConfig,
+        previous: str | None,
+        revision: str,
+        checked: bool,
+    ) -> None:
+        # Only the ciphertext and a non-secret receipt enter SQLite, including its WAL.
+        config.settings(self.cfg, revision, checked)
+        expires = int(time.time()) + self.max_age
+        values = config.model_dump(exclude_none=True)
+        for name in config.credentials:
+            values[name] = getattr(config, name).get_secret_value()
+        plain = json.dumps({"config": values, "checked": checked, "expires": expires}).encode()
+        encrypted = self._config_cipher(cookie, revision).encrypt(plain)
+        with self.store.database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._match_revision(db, owner, previous)
+            db.execute("DELETE FROM session_configs WHERE expires<=?", (int(time.time()),))
+            db.execute(
+                "INSERT OR REPLACE INTO session_configs(owner,revision,encrypted,expires) VALUES(?,?,?,?)",
+                (owner, revision, encrypted, expires),
+            )
+            stored = db.execute("SELECT encrypted FROM session_configs WHERE owner=?", (owner,)).fetchone()
+            try:
+                if not stored or not hmac.compare_digest(
+                    plain, self._config_cipher(cookie, revision).decrypt(stored["encrypted"])
+                ):
+                    raise ConfigChanged
+            except (InvalidToken, TypeError) as exc:
+                raise ConfigChanged from exc
+            db.execute("DELETE FROM aihubmix_keys WHERE owner=?", (owner,))
+            db.execute("DELETE FROM aihubmix_pending WHERE owner=?", (owner,))
 
     def save(self, owner: str, cookie: str, key: SecretStr, candidate: Candidate | None = None) -> None:
         cipher = self.cipher(cookie)
@@ -166,6 +254,7 @@ class SessionKeys:
                 ):
                     raise PendingChanged
                 db.execute("DELETE FROM aihubmix_pending WHERE owner=?", (owner,))
+            db.execute("DELETE FROM session_configs WHERE owner=?", (owner,))
             db.execute("DELETE FROM aihubmix_keys WHERE expires<=?", (now,))
             db.execute(
                 "INSERT OR REPLACE INTO aihubmix_keys(owner,encrypted,expires) VALUES(?,?,?)",
@@ -175,7 +264,10 @@ class SessionKeys:
             if not stored or not hmac.compare_digest(plain, cipher.decrypt(stored["encrypted"])):
                 raise checks.CheckFailed("密钥回读失败，未更改原配置。")
 
-    def forget(self, owner: str):
+    def forget(self, owner: str, revision: str | None = None):
         with self.store.database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._match_revision(db, owner, revision)
+            db.execute("DELETE FROM session_configs WHERE owner=?", (owner,))
             db.execute("DELETE FROM aihubmix_keys WHERE owner=?", (owner,))
             db.execute("DELETE FROM aihubmix_pending WHERE owner=?", (owner,))

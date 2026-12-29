@@ -4,7 +4,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, APIError, jsonPost } from "./api";
 import { connection } from "./contracts";
 import { cue } from "./Feedback";
-import type { Connection, ConnectionAction } from "./types";
+import type { Connection, ConnectionAction, ProviderInput } from "./types";
+
+type ChangeOptions = { apiKey?: string; receipt?: string; config?: ProviderInput };
 
 export function useConnection(
   enabled: boolean,
@@ -22,6 +24,7 @@ export function useConnection(
     previous: string | undefined;
     testing: boolean;
     receipt?: string | undefined;
+    revision?: string;
     rejection?: string | undefined;
   } | null>(null);
 
@@ -55,6 +58,9 @@ export function useConnection(
       const lost = uncertainSubmission.current;
       uncertainSubmission.current = null;
       if (lost?.rejection) setError(lost.rejection);
+      else if (lost?.revision && data.config.revision !== lost.revision) {
+        setError("未确认这次保存，请核对当前配置。没有自动重发模型请求。");
+      }
       else if (lost?.receipt && data.candidate?.id !== lost.receipt &&
           !(data.check?.status === "passed" && data.check.id !== lost.previous && data.check.kind === "live")) {
         setError("未能确认这次密钥写入。请先核对暂存状态，系统没有自动重发。");
@@ -91,8 +97,9 @@ export function useConnection(
     };
   }, [enabled, refresh]);
 
-  const change = useCallback(async (action: ConnectionAction, apiKey?: string, receipt?: string) => {
+  const change = useCallback(async (action: ConnectionAction, options: ChangeOptions = {}) => {
     if (!enabled || posting.current || !current.current) return false;
+    const { apiKey, receipt, config } = options;
     const previous = current.current.check;
     const candidate = current.current.candidate;
     if (previous?.status === "running" && action !== "cancel") return false;
@@ -113,10 +120,11 @@ export function useConnection(
         ...jsonPost(
           {
             action, previous: previous?.id ?? null, api_key: apiKey,
-            candidate_id: candidate?.id, next_candidate_id: receipt,
+            candidate_id: candidate?.id, next_candidate_id: config ? undefined : receipt,
+            config, revision: current.current.config.revision, next_revision: config ? receipt : undefined,
             retain: action === "configure" ? true : undefined,
           },
-          AbortSignal.any([ctrl.signal, AbortSignal.timeout(20_000)]),
+          AbortSignal.any([ctrl.signal, AbortSignal.timeout(action === "probe" ? 27_000 : 20_000)]),
         ),
         headers: { "Content-Type": "application/json", "X-Factory-Action": "connection" },
         redirect: "error",
@@ -126,7 +134,7 @@ export function useConnection(
       update(data);
       accepted = true;
       readBack = data.check?.status === "running";
-      if (action === "forget") notify("已移除当前会话的密钥");
+      if (action === "forget") notify(data.model ? "已清除个人配置，已恢复服务器默认模型" : "已清除个人配置");
       if (action === "discard") notify("已清除暂存密钥，原配置保持不变");
       if (action === "stage") {
         cue("done");
@@ -139,7 +147,8 @@ export function useConnection(
       const uncertain = !(e instanceof APIError) || conflict || e.status === 429 || e.status >= 500;
       if (uncertain) {
         uncertainSubmission.current = {
-          previous: previous?.id, testing, receipt,
+          previous: previous?.id, testing, receipt: config ? undefined : receipt,
+          revision: config ? receipt : undefined,
           rejection: e instanceof APIError && (conflict || e.status === 429) ? e.message : undefined,
         };
       }
@@ -153,13 +162,18 @@ export function useConnection(
           const latest = await refresh();
           // A different tab may have staged another key during this outage.
           // Acknowledge only this tab's exact receipt. Never re-send a POST.
-          accepted = !conflict && !!receipt && latest?.candidate?.id === receipt;
+          accepted = !conflict && !!receipt &&
+            (config ? latest?.config.revision === receipt : latest?.candidate?.id === receipt);
         }
         setPending(null);
       }
     }
+    if (accepted && config) {
+      cue("done");
+      notify(action === "probe" ? "双模型连接测试通过，个人配置已保存" : "个人配置已加密保存，未测试连接");
+    }
     return accepted;
   }, [enabled, notify, refresh, update]);
 
-  return { state, pending, error, refresh, change, running: state?.check?.status === "running" };
+  return { state, pending, error, refresh, change, clearError: () => setError(""), running: state?.check?.status === "running" };
 }

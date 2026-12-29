@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterable, AsyncIterator
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from dataclasses import dataclass
 from typing import Literal
 
@@ -14,10 +14,19 @@ import httpx
 from . import model_identity as identity
 from .backoff import RETRYABLE
 from .config import ModelRole, Settings, Target
+from .gateway import GatewayTransport
 from .llm import LLMError, TransientError, check_finish
 from .sse import StreamLimitError, payloads
 
 ANTHROPIC_VERSION = "2026-10-21"
+
+
+def personal_client(settings: Settings) -> httpx.AsyncClient:
+    # A private gateway must not share cookies, TLS sessions or IP-keyed
+    # connection pools with other tenants or a different gateway hostname.
+    transport = GatewayTransport(trust_env=False) if settings.personal_gateway else None
+    return httpx.AsyncClient(transport=transport, trust_env=False, follow_redirects=False)
+
 
 IDENTITY_ERRORS = {
     "fallback": "AiHubMix 已回退到备用模型，本次结果已拒绝。请关闭该 Key 的错误回退后再试。",
@@ -315,7 +324,8 @@ async def completion(
         # Gateway validation must never own the response loop or change its lifetime.
         async with (
             asyncio.timeout(settings.llm_timeout),
-            client.stream(
+            personal_client(settings) if settings.personal_gateway else nullcontext(client) as active,
+            active.stream(
                 "POST",
                 url,
                 headers=headers,

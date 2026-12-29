@@ -1222,21 +1222,20 @@ test("planner and worker settings reflect the service and a missing credential n
   const panel = page.getByRole("dialog", { name: "工作台与引擎" });
   await expect(panel).toBeVisible();
   const routes = panel.getByRole("region", { name: "模型分工" });
+  await expect(routes.getByRole("tab")).toHaveCount(4);
+  await expect(routes).toContainText("尺寸规划 · OpenAI GPT");
+  await expect(routes).toContainText("编码与修复 · Anthropic Claude");
+  await expect(routes).not.toContainText(/OPENAI_API_KEY|ANTHROPIC_API_KEY|LLM_API_KEY/);
   if (routing.mode === "aihubmix") {
-    await expect(routes).toContainText("AiHubMix");
-    await expect(routes).not.toContainText(/OPENAI_API_KEY|ANTHROPIC_API_KEY|LLM_API_KEY/);
+    await expect(routes.getByRole("tab", { name: "AiHubMix" })).toHaveAttribute("aria-selected", "true");
     expect(routing.targets[0].configured).toBe(routing.targets[1].configured);
-    if (!boot.model) await expect(routes).toContainText("AIHUBMIX_API_KEY");
   }
-  for (const [i, target] of routing.targets.entries()) {
-    const item = routes.locator("li").nth(i);
-    await expect(item.locator("code")).toHaveText(target.model);
-    await expect(item).toContainText(target.configured ? "已配置" : "待配置");
-    if (!target.configured && routing.mode === "direct") {
-      await expect(routes).toContainText(i === 0 ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY");
+  if (routing.mode !== "single" && routing.provider !== "custom") {
+    for (const [i, target] of routing.targets.entries()) {
+      await expect(routes.locator("li code").nth(i)).toHaveText(target.model);
     }
   }
-  await expect(routes).toContainText("Traceback 自愈");
+  if (!boot.model) await expect(routes).toContainText("待配置");
   for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: width === 1440 ? 900 : 800 });
     await expect(panel).toBeVisible();
@@ -1357,7 +1356,7 @@ test("AiHubMix secret entry, local CAD checks and verified samples are private a
   await expect(button(page, "引擎在线")).toBeVisible();
   const prompt = page.getByLabel("设计需求", { exact: true });
   await prompt.fill("保存这段未提交的设计需求");
-  if (!before.model) await button(page, "填写 AiHubMix API Key").click();
+  if (!before.model) await button(page, "配置 AI 模型").click();
   else await button(page, "工作台与引擎").click();
   const panel = page.getByRole("dialog", { name: "工作台与引擎" });
   const key = panel.getByLabel("AiHubMix API Key", { exact: true });
@@ -1372,7 +1371,8 @@ test("AiHubMix secret entry, local CAD checks and verified samples are private a
   await evidence.locator("summary").click();
   expect(actions).toHaveLength(0);
   await expect(button(page, "仅测本地")).toBeEnabled();
-  if (!before.model) await expect(button(page, "确认并联测")).toBeDisabled();
+  await expect(button(page, "测试连接并保存")).toBeVisible();
+  await expect(button(page, "直接保存")).toBeVisible();
   await key.fill("bad input");
   await button(page, "显示密钥").click();
   await expect(key).toHaveAttribute("type", "text");
@@ -1381,7 +1381,7 @@ test("AiHubMix secret entry, local CAD checks and verified samples are private a
   await expect(panel.getByRole("alert")).toContainText("完整");
   expect(actions).toHaveLength(0);
   await key.fill("this-never-leaves-the-browser");
-  await expect(button(page, "确认并联测")).toBeEnabled();
+  await expect(button(page, "测试连接并保存")).toBeEnabled();
   await button(page, "关闭").click();
   await button(page, "工作台与引擎").click();
   await expect(key).toHaveValue("");

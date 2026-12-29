@@ -9,7 +9,7 @@ async function route(request: Request) {
   if (!/^\/api\/[a-z0-9/-]+$/.test(path)) return new Response(null, { status: 404 });
   const headers: Record<string, string> = {};
   const connection = path === "/api/connection" || path === "/api/connection/";
-  const maxBytes = connection ? 2048 : path === "/api/plan" ? 3_300_000 : 150000;
+  const maxBytes = connection ? 4096 : path === "/api/plan" ? 3_300_000 : 150000;
   if (connection && request.method === "POST") {
     const origin = request.headers.get("origin");
     const host = request.headers.get("host");

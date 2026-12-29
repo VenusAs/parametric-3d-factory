@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { duration, file, kindName, routingLabels, stageNames, type Boot, type FailedBuild, type ModelRouting, type Part } from "@/lib/types";
+import { duration, file, kindName, routingLabels, stageNames, type Boot, type FailedBuild, type Part } from "@/lib/types";
 import type { Factory } from "@/lib/useFactory";
 import FaceTable from "./FaceTable";
 import SpecText from "./SpecText";
@@ -455,51 +455,13 @@ function repairModel(boot: Boot | null) {
   return worker ? (worker.configured ? worker.model : null) : boot?.model;
 }
 
-function ModelRoutes({ routing, factory }: { routing: ModelRouting; factory: Factory }) {
-  const missing = routing.targets.filter((t) => !t.configured);
-  const keys = routing.mode === "direct"
-      ? missing.map((t) => (t.role === "planner" ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY"))
-      : ["LLM_BASE_URL", "LLM_API_KEY"];
-  return (
-    <section aria-label="模型分工" className="model-routing">
-      <h3>模型分工 · {routingLabels[routing.mode]}</h3>
-      <ol className="model-routes">
-        {routing.targets.map((target, i) => (
-          <li key={target.role}>
-            <span className="route-index">0{i + 1}</span>
-            <div>
-              <strong>{i === 0 ? "空间尺寸与公差规划" : "CadQuery 编写与 Traceback 自愈"}</strong>
-              <code>{target.model}</code>
-            </div>
-            <span className={target.configured ? "route-ready" : "route-missing"}>
-              {target.configured ? "已配置" : factory.connection.state?.candidate ? "待验证" : "待配置"}
-            </span>
-          </li>
-        ))}
-      </ol>
-      {routing.mode === "aihubmix" ? <HubConnection factory={factory} /> : missing.length ? (
-        <p>
-          请在项目根目录的 <code>.env</code> 中填写 <code>{keys.join("、")}</code>。
-          重建 API 容器后刷新页面。本地编译和导出仍可用。
-        </p>
-      ) : (
-        <p>配置已载入。实际调用的模型与修复轮次可在完成后的「日志」中核对。</p>
-      )}
-    </section>
-  );
-}
-
-function SystemPanel({ factory: f }: { factory: Factory }) {
+function SystemPanel({ factory: f, onUseModel }: { factory: Factory; onUseModel: () => void }) {
   return (
     <div className="modal-body">
-      {f.boot?.routing ? (
-        <ModelRoutes routing={f.boot.routing} factory={f} />
-      ) : (
-        <Row name="生成模型">{f.boot?.model ?? "尚未配置"}</Row>
-      )}
+      <HubConnection factory={f} onUse={onUseModel} />
       <details className="connection-privacy">
         <summary>哪些数据会发送给模型？</summary>
-        <p>联测只提交公开样件。预览时，规划模型会收到文字需求及可选的压缩参考图。工作台不保存图片文件。确认生成后，编程模型会收到需求、识别结果与核对后的规格。加强和自动修复还会提交相关源码与诊断信息。手动编译和调参默认在本地运行。</p>
+        <p>直接保存不调用模型。连接测试只向两款模型分别发送一句固定的简短测试语。预览时，规划模型会收到文字需求及可选的压缩参考图。工作台不保存图片文件。确认生成后，编程模型会收到需求、识别结果与核对后的规格。加强和自动修复还会提交相关源码与诊断信息。手动编译和调参默认在本地运行。</p>
       </details>
       {f.boot?.routing?.mode === "aihubmix" && (
         <details className="connection-privacy">
@@ -528,26 +490,32 @@ function SystemPanel({ factory: f }: { factory: Factory }) {
 export default function Dialogs({
   factory: f,
   sheet: requested,
+  onUseModel,
   open,
   close,
 }: {
   factory: Factory;
   sheet: Sheet;
+  onUseModel: () => void;
   open: (sheet: Sheet) => void;
   close: () => void;
 }) {
   const [draft, edit] = useState<FailedBuild>();
   const sheet = draft ? "editor" : requested;
+  const check = f.connection.state?.check;
+  const [alreadyPassed] = useState(check?.status === "passed" ? check.id : null);
+  const activated = sheet === "system" && check?.kind === "live" &&
+    check.status === "passed" && check.id !== alreadyPassed && !!f.boot?.model;
   return (
     <Modal
       key={sheet}
       title={titles[sheet]}
       kind={sheet}
-      close={(sheet === "editor" && f.busy) || f.deleting ? undefined : close}
+      close={(sheet === "editor" && f.busy) || f.deleting ? undefined : activated ? onUseModel : close}
     >
       {sheet === "editor" && <Source factory={f} close={close} draft={draft} />}
       {sheet === "failures" && <FailureHistory factory={f} edit={edit} />}
-      {sheet === "system" && <SystemPanel factory={f} />}
+      {sheet === "system" && <SystemPanel factory={f} onUseModel={onUseModel} />}
       {sheet === "history" && <History factory={f} close={close} />}
       {sheet === "report" && f.part && <Report part={f.part} />}
       {sheet === "spec" && f.part && (

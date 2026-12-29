@@ -24,7 +24,8 @@ from .config import Settings
 from .connections import ConnectionRequest, Connections, check_owner
 from .failure_store import FailureStore
 from .pipeline import Build, Pipeline, PlanInput
-from .session_keys import PendingChanged, SessionKeys
+from .probe import ProbeFailed, probe_models
+from .session_keys import ConfigChanged, PendingChanged, SessionKeys
 from .store import ArtifactMismatch, Store
 
 COOKIE = "factory_session"
@@ -51,7 +52,7 @@ class Guard:
                 )
             if scope["path"].rstrip("/") == "/api/connection":
                 if (
-                    int(length) > 2048
+                    int(length) > 4096
                     or headers.get(b"x-factory-action") != b"connection"
                     or headers.get(b"sec-fetch-site") != b"same-origin"
                 ):
@@ -172,11 +173,12 @@ def create_app(settings: Settings | None = None):
             "params": "参数仅支持有限数值和布尔值，最多 32 项。",
             "password": "请输入工作台访问密码。",
             "api_key": "请填写完整的 AiHubMix API Key，密钥中不能含有空格或换行。",
+            "config": "请检查接入方式、模型 ID 和密钥。最大输出上限应为 1 到 65536 的整数。",
             "load_kg": "载荷应大于 0 且不超过 5,000 kg。",
             "parent_id": "请选择一个已校验的历史版本。",
         }
         detail = labels.get(field, "请求字段或格式无效，请检查输入。")
-        if issue.get("type") == "value_error" and not field:
+        if issue.get("type") == "value_error" and field in ("", "config"):
             detail = issue["msg"].removeprefix("Value error, ")[:160]
         return JSONResponse({"detail": detail}, 422)
 
@@ -189,7 +191,7 @@ def create_app(settings: Settings | None = None):
         return JSONResponse({"detail": "该版本不存在、已过期或不属于当前会话。"}, 404)
 
     async def active_settings(req: Request, user: str) -> tuple[Settings, str]:
-        if not req.cookies.get(COOKIE) or cfg.llm_routing != "aihubmix":
+        if not req.cookies.get(COOKIE):
             return cfg, "environment" if cfg.configured else "none"
         try:
             return await asyncio.to_thread(app.state.connections.keys.load, user, req.cookies[COOKIE])
@@ -257,8 +259,6 @@ def create_app(settings: Settings | None = None):
         }
 
     def connections() -> Connections:
-        if cfg.llm_routing != "aihubmix":
-            raise HTTPException(409, "此工作台未启用 AiHubMix。")
         return app.state.connections
 
     async def pending_info(manager: Connections, user: str):
@@ -316,9 +316,44 @@ def create_app(settings: Settings | None = None):
             current, source = await active_settings(req, user)
             cookie = req.cookies[COOKIE]
             candidate = await pending_info(manager, user)
-            if body.action in {"forget", "configure", "stage", "resume", "restart", "discard"}:
+            if body.action in {
+                "save",
+                "probe",
+                "forget",
+                "configure",
+                "stage",
+                "resume",
+                "restart",
+                "discard",
+            }:
                 if body.candidate_id != (candidate["id"] if candidate else None):
                     raise PendingChanged
+            if body.action in {"save", "probe", "forget"} and body.revision != current.session_revision:
+                raise ConfigChanged
+            if body.config is not None:
+                revision = body.next_revision or secrets.token_hex(16)
+                checked = body.action == "probe"
+                try:
+                    complete = body.config.complete(current, source)
+                    selected = complete.settings(cfg, revision, checked)
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                if checked:
+                    limit("probe:" + user, 6, 60)
+                    if len(manager.probing) >= 4:
+                        raise HTTPException(429, "连接测试队列已满，请稍后重试。")
+                    manager.probing.add(user)
+                    try:
+                        await probe_models(selected)
+                    except ProbeFailed as exc:
+                        raise HTTPException(422, str(exc)) from exc
+                    finally:
+                        manager.probing.discard(user)
+                await asyncio.to_thread(
+                    manager.keys.save_config, user, cookie, complete, body.revision, revision, checked
+                )
+                manager.runs.pop(user, None)
+                return manager.snapshot(user, selected, "session", None)
             if body.action == "discard":
                 await asyncio.to_thread(manager.keys.discard, user, body.candidate_id)
                 manager.runs.pop(user, None)
@@ -327,11 +362,15 @@ def create_app(settings: Settings | None = None):
                 if source not in ("session", "unavailable"):
                     raise HTTPException(409, "没有可移除的会话密钥。")
                 try:
-                    await asyncio.to_thread(manager.keys.forget, user)
+                    await asyncio.to_thread(manager.keys.forget, user, body.revision)
                 except sqlite3.Error as exc:
                     raise HTTPException(503, "移除失败，请稍后重试。") from exc
                 manager.runs.pop(user, None)
                 return await connection(req, res, user)
+            # Legacy paid sample checks are tied to AiHubMix. Never pass
+            # a gateway or direct credential to a different provider.
+            if body.action != "local" and current.llm_routing != "aihubmix":
+                raise HTTPException(409, "标准样件联测仅适用于 AiHubMix，请使用测试连接并保存。")
             pending = None
             if body.action == "stage" or body.retain:
                 # Commit before any model request. Even a busy queue or a
@@ -370,6 +409,8 @@ def create_app(settings: Settings | None = None):
             manager.start(user, cookie, current, body.action, body.api_key, pending)
             res.status_code = 202
             return manager.snapshot(user, current, source, candidate)
+        except ConfigChanged as exc:
+            raise HTTPException(409, "个人配置已更新，请核对最新设置后再操作。") from exc
         except PendingChanged as exc:
             raise HTTPException(409, "暂存密钥已更换、过期或不可读取，请查看最新状态。") from exc
         except (sqlite3.Error, OSError) as exc:

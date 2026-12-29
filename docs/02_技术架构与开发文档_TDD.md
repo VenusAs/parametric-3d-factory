@@ -55,14 +55,14 @@ flowchart TB
     end
 
     subgraph ExternalLLM["上游大模型服务 (Cloud API 或宿主机 Ollama)"]
-        ChatEndpoint["AiHubMix /v1/chat/completions"]
+        ChatEndpoint["Chat Completions 与 Anthropic 原生 Messages"]
     end
 
     StateHook -->|"同源 HTTP / SSE 流 / 二进制下载"| NextProxy
     Viewport -->|"GET /api/parts/{id}/file/stl"| NextProxy
     NextProxy -->|"Unix Socket 流式透传 (api-socket:ro)"| ApiSock
     ApiSock --> FastAPIGuard
-    LLMClient -->|"按阶段选择模型，共用 AiHubMix 凭据"| ChatEndpoint
+    LLMClient -->|"按会话、阶段和接入方式选择模型与凭据"| ChatEndpoint
     ArtifactStore -->|"读写事务 + fsync"| ArtifactsVol
     PipelineMgr -->|"长度前缀帧协议 wire.py (cad-socket:ro)"| CadSock
     FastAPIGuard -->|"ping / stress 请求"| CadSock
@@ -113,6 +113,9 @@ parametric-3d-factory/
 │   │   ├── main.py                    # FastAPI 实例、Guard 中间件、HMAC Cookie 会话、滑动窗口限流与全部 HTTP/SSE 路由
 │   │   ├── pipeline.py                # Build 请求校验、4 阶段异步事件流、流式代码提取、3 轮自愈循环与免模型重编译
 │   │   ├── provider.py                # AiHubMix 等接口、SSE 完成性及模型身份校验
+│   │   ├── session_keys.py            # 浏览器会话配置加密、版本检查及旧版 AiHubMix 密钥兼容
+│   │   ├── gateway.py                 # 自定义网关地址校验、DNS 解析及目标地址绑定
+│   │   ├── probe.py                   # 两个模型的短请求、结果核验与安全诊断
 │   │   ├── llm.py                     # EngineeringSpec、SPEC/CODE/PRISM 提示词与错误诊断规则
 │   │   ├── units.py                   # 原文显式物理单位换算（mm/cm/m/inch/deg/kg/g）、中文特征计数与规格对齐校正
 │   │   ├── store.py                   # SQLite WAL 元数据索引、临时目录 fsync + 原子重命名存储、配额清理与共享发布 CLI
@@ -202,7 +205,7 @@ sequenceDiagram
     FE->>Proxy: POST /api/plan（mode=generate，可选 images）
     Proxy->>API: Unix Socket (/run/factory/api.sock) 转发流式请求
     API-->>FE: SSE event: step (index=1, status="running", "提取尺寸、单位与装配公差")
-    API->>LLM: Stage 1 通过 AiHubMix 请求 Astra (SPEC_PROMPT + explicit_units + response_format=json_object)
+    API->>LLM: Stage 1 请求规划模型 (SPEC_PROMPT + explicit_units + response_format=json_object)
     LLM-->>API: 返回工程规格、形状说明与草图参数
     API->>API: units.reconcile() 换算 cm/inch 并校正特征数量，生成 corrections
     API->>Kernel: 校验并绘制简化几何
@@ -222,7 +225,7 @@ sequenceDiagram
     API-->>FE: SSE step 1 done，与已确认的 spec
 
     API-->>FE: SSE event: step (index=2, status="running", "编写 CadQuery 脚本")
-    API->>LLM: Stage 2 通过 AiHubMix 请求 Opus (CODE_PROMPT / PRISM_PROMPT + guidance + PARAMS 字面量)
+    API->>LLM: Stage 2 请求编码模型 (CODE_PROMPT / PRISM_PROMPT + guidance + PARAMS 字面量)
     loop 每 120ms 节流推送且检测 repeating_tail
         LLM-->>API: 增量文本 chunk
         API-->>FE: SSE event: tokens & event: code_delta (剥离 think 标签)
@@ -283,7 +286,7 @@ sequenceDiagram
 
 ### 4.1 全局通信与安全中间件契约（`Guard`）
 - **同源策略**：不开放任何 CORS 响应头。写操作（`POST` / `DELETE` / `PUT` / `PATCH`）若携带 `Sec-Fetch-Site: cross-site`，直接返回 `HTTP 403 {"detail": "请通过同源 JSON 接口提交"}`。
-- **请求体大小与格式硬限**：写请求必须包含合法数字 `Content-Length`（空 DELETE 可省略）。`/api/plan` 上限为 3,300,000 字节，`/api/connection` 上限为 2,048 字节，其他路由上限为 150,000 字节，否则返回 `HTTP 413 {"detail": "请求过大或缺少 Content-Length"}`；所有 `POST` 请求的 `Content-Type` 必须为 `application/json`，否则返回 `HTTP 403`。
+- **请求体大小与格式硬限**：写请求必须包含合法数字 `Content-Length`（空 DELETE 可省略）。`/api/plan` 上限为 3,300,000 字节，`/api/connection` 上限为 4,096 字节，其他路由上限为 150,000 字节，否则返回 `HTTP 413 {"detail": "请求过大或缺少 Content-Length"}`；所有 `POST` 请求的 `Content-Type` 必须为 `application/json`，否则返回 `HTTP 403`。
 - **会话凭证**：除 `/api/health`、`/api/login`、`/api/bootstrap` 外，其余接口均依赖 `Cookie: factory_session=<64位随机hex>.<64位HMAC-SHA256签名hex>`。缺失或签名不匹配返回 `HTTP 401 {"detail": "会话失效，请刷新工作台。"}`。
 
 ### 4.2 HTTP 接口总览表
@@ -566,11 +569,14 @@ sequenceDiagram
   2. `{"op": "compile", "code": "...", "params": {...}, "expected"?: {...}, "intent"?: {...}}` → 先返回 `{"event": "compiled", "code": "...", "params": {...}}`，再返回 `{"event": "result", "dfm": {...}, "files": ["stl", "step"]}` 后紧跟 `[4B len + stl_bytes]` 与 `[4B len + step_bytes]`；出错则返回 `{"event": "error", "detail": "..."}`；
   3. `{"op": "stress", "settings": {...}}` 后紧跟 `[4B len + stl_bytes]` 与 `[4B len + step_bytes]` → 返回 `{"event": "result", ...stress_dict}`。
 
-#### 4.3.8 AiHubMix 连接与会话联测
+#### 4.3.8 双模型配置与会话联测
 
-- `GET /api/connection` 读取当前会话的 `source`、`model`、`routing` 和最后一次 `check`，无密钥回显。`source` 区分 `none`、`session`、`environment` 和 `unavailable`。最后一种表示会话密钥无法读取，需移除或更换。
-- `POST /api/connection` 请求体为 JSON，最多 2048 字节，要求同源回环地址或 HTTPS、有效会话及 `X-Factory-Action: connection`。提交 `action` 和上次读取的 `previous`（任务 ID 或 null）。`configure` 还需 `api_key`。其余操作分别为 `retest` 复测、`local` 仅测本地、`cancel` 取消、`forget` 移除个人密钥。接口禁止修改模型和上游地址。
-- 启动后响应 202，前端轮询状态。任务状态为 `running`、`passed`、`failed` 或 `cancelled`。同一会话只运行一项联测，过期的提交返回 409。重试仅读取状态，避免重新触发付费任务。两项样件检查共占用两次对应的生成或编译配额。
+- `GET /api/connection` 返回 `source`、`model`、`routing`、`config`、`presets`、`candidate` 和 `check`。配置包含接入方式、型号、公开地址、密钥存在标志、测试状态与版本号，没有明文密钥。来源为 `none`、`session` 或 `environment`。个人记录损坏时返回 `unavailable`，阻止意外使用服务器密钥。
+- `POST /api/connection` 接收同源回环地址或 HTTPS 页面的 JSON，最多 4,096 字节。须有有效会话、`Sec-Fetch-Site: same-origin` 和 `X-Factory-Action: connection`。提交 `action`、上次任务 ID `previous`、配置版本 `revision`（无值传 null）及已有暂存编号 `candidate_id`。并发冲突返回 409。可用随机的 32 位十六进制 `next_revision` 核对提交回执，断线仅重读状态。
+- `save` 直接保存，`probe` 双端测试通过后保存。两者在 `config` 传入 `provider`（`aihubmix`、`openrouter`、`direct`、`custom`）、两项模型 ID、`json_mode` 和 `max_tokens`。官方直连分别使用 `openai_api_key` 与 `anthropic_api_key`，其他模式使用 `api_key`。自定义网关另需 `base_url`。只有当前会话的接入方式和规范化地址均相同时才可省略已保存的密钥。
+- `probe.py` 并发向两端各发一次固定短请求，每次输出上限 16 个令牌、总限时 20 秒。每会话每分钟最多 6 次测试，进程最多同时测试 4 组。失败只返回角色和预设诊断，保留旧配置。探测与生成均禁止跳转。自定义网关每次连接前校验所有 DNS 结果，再绑定选定 IP，保留域名用于 Host 和 TLS 校验。拒绝元数据、链路本地、未指定、多播及普通私网目标，允许明确的回环地址和 Docker 宿主机别名。
+- `session_configs` 用 Fernet 加密整份配置。HMAC-SHA256 使用服务器签名材料、用途标识、版本及会话 Cookie 派生密钥。事务内比对版本并回读验证。可继续读取旧 `aihubmix_keys`，成功保存后替换旧记录。`forget` 删除本会话的个人配置和暂存，恢复服务器默认路由。后续请求的健康状态、初始化信息和建模流程均使用当前配置。
+- `local` 运行本地 CAD 检查。AiHubMix 兼容操作包括 `stage` 暂存、`configure` 联测新密钥、`resume` 继续、`restart` 重测、`discard` 删除暂存及 `retest` 复测。启动检查后响应 202，前端只轮询状态，可通过 `cancel` 取消。任务状态为 `running`、`passed`、`failed` 或 `cancelled`。
 - 付费联测要求核对响应模型、Astra 规划与 Opus 编程顺序、真实的圆角报错和 Opus 修复、尺寸、体积、文件长度与 SHA-256。全部通过后，服务端对个人密钥加密并在 SQLite 事务内回读。后续构建按请求加载当前配置，运行中的构建继续使用自己的快照。个人设置不写入 `.env`。
 - 网关身份校验使用 [AiHubMix 模型映射与回退文档](https://docs.aihubmix.com/cn/api/Model-Mapping-Fallback) 中的 `X-Aihubmix-Model`、`X-Aihubmix-Fallback` 及响应正文 `model`。只有固定 AiHubMix 接口可以提供网关证据。已确认路由时可接受空正文型号或经白名单核对的同版本别名。缺少网关型号时要求正文精确匹配请求型号或其有效日期快照。发生回退、型号冲突、跨快照切换或缺少可用证据时立即拒绝。具体判定由 `model_identity.py` 统一执行，CLI 和服务共用。
 - 身份失败时 `check.identity` 提供有限枚举 `issue`、请求型号 `requested`、网关型号 `gateway`、正文型号 `body` 和冲突分片型号 `changed`。不符合公开型号格式的值会隐藏，不回传密钥、整份响应头或正文。规划和数值修复读取完整 JSON，生成 Python 代码保留流式响应，阶段进度仍通过 SSE 传输。

@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import {
   Activity,
@@ -25,8 +25,9 @@ import {
 } from "lucide-react";
 import { SoundToggle } from "@/lib/Feedback";
 import { useFactory } from "@/lib/useFactory";
-import { duration, file, routingLabels, type ViewMode, type HeatMode, type LoadCheck } from "@/lib/types";
+import { duration, file, providerLabels, routingLabels, type ViewMode, type HeatMode, type LoadCheck } from "@/lib/types";
 import Parameters from "@/components/Parameters";
+import { Onboarding } from "@/components/ConstructionGuide";
 import PlanReview from "@/components/PlanReview";
 import type { Build, Plan } from "@/lib/types";
 import Inspector from "@/components/Inspector";
@@ -40,6 +41,14 @@ const Viewport = dynamic(() => import("@/components/Viewport"), {
     </div>
   ),
 });
+
+const narrowScreen = () => window.matchMedia("(max-width: 900px)");
+function watchWidth(onChange: () => void) {
+  const media = narrowScreen();
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+}
+const modelHash = () => ["#model", "#aihubmix"].includes(window.location.hash);
 
 function Logo() {
   return (
@@ -57,17 +66,20 @@ export default function Page() {
   const [mode, setMode] = useState<ViewMode>("solid");
   const [heat, setHeat] = useState<HeatMode>("overhang");
   const [wide, setWide] = useState(false);
+  const [focusRequest, setFocusRequest] = useState(0);
   const [tab, setMobile] = useState<"design" | "viewport" | "report" | null>(null);
   const mobile = tab ?? (f.boot && !f.part ? "design" : "viewport");
   const exportsReady = !!f.part && !f.waiting && !f.busy && !f.exporting;
   const model = f.boot?.model;
   const routing = f.boot?.routing;
+  const narrow = useSyncExternalStore(watchWidth, () => narrowScreen().matches, () => false);
+  const guideInDesign = Boolean(narrow && !wide && mobile === "design" && !f.part && !f.busy && f.boot?.kernel.ready);
   useEffect(() => {
-    if (routing?.mode !== "aihubmix") return;
+    if (!routing) return;
     let frame = 0;
     const open = () => {
       cancelAnimationFrame(frame);
-      if (window.location.hash !== "#aihubmix") return;
+      if (!modelHash()) return;
       frame = requestAnimationFrame(() => setSheet((previous) => previous ?? "system"));
     };
     open();
@@ -76,9 +88,9 @@ export default function Page() {
       cancelAnimationFrame(frame);
       window.removeEventListener("hashchange", open);
     };
-  }, [routing?.mode]);
+  }, [routing]);
   const closeSheet = () => {
-    if (sheet === "system" && window.location.hash === "#aihubmix") {
+    if (sheet === "system" && modelHash()) {
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
     }
     setSheet(null);
@@ -86,12 +98,30 @@ export default function Page() {
   const routeStatus =
     !routing || routing.mode === "single"
       ? model || "未配置模型"
-      : `${routingLabels[routing.mode]} · ${model ? "已配置" : f.connection.state?.candidate ? "待验证" : "待配置"}`;
+      : `${routing.provider && routing.provider !== "single" ? providerLabels[routing.provider] : routingLabels[routing.mode]} · ${model ? "已配置" : f.connection.state?.candidate ? "待验证" : "待配置"}`;
   const editRequest = () => {
     setWide(false);
     setMobile("design");
-    requestAnimationFrame(() => document.getElementById("part-request")?.focus());
+    setFocusRequest((count) => count + 1);
   };
+  // A request can come from an asynchronous save. Wait for the render that
+  // unmounts the native dialog and restores the design panel before focusing.
+  useEffect(() => {
+    if (!focusRequest) return;
+    const frame = requestAnimationFrame(() => {
+      const input = document.getElementById("part-request");
+      if (!input || document.querySelector("dialog[open]")) return;
+      input.focus({ preventScroll: true });
+      input.scrollIntoView({ block: "nearest" });
+      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        input.closest(".prompt-input")?.animate(
+          [{ boxShadow: "0 0 0 6px #ff873c66" }, { boxShadow: "0 0 0 3px #f5792114" }],
+          { duration: 1150, easing: "ease-out" },
+        );
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusRequest]);
   const generate = (reinforce = false, strengthen = false, loadCheck?: LoadCheck, approved?: Plan) => {
     if (f.busy || f.waiting || f.photos.locked()) return;
     if (f.review.plan && !approved) {
@@ -223,6 +253,14 @@ export default function Page() {
         <main className="workspace">
           <Parameters
             factory={f}
+            onboarding={guideInDesign ? (
+              <Onboarding
+                configured={!!model}
+                editPrompt={editRequest}
+                openEditor={() => setSheet("editor")}
+                openSettings={() => setSheet("system")}
+              />
+            ) : null}
             generate={() => generate()}
             strengthen={() =>
               f.part &&
@@ -237,6 +275,7 @@ export default function Page() {
           />
           <Viewport
             factory={f}
+            guideInDesign={guideInDesign}
             checkLoad={(load) => generate(true, false, load)}
             openEditor={() => setSheet("editor")}
             openSettings={() => setSheet("system")}
@@ -370,7 +409,8 @@ export default function Page() {
             }}
           />
         )}
-        {sheet && <Dialogs key={sheet} factory={f} sheet={sheet} open={setSheet} close={closeSheet} />}
+        {sheet && <Dialogs key={sheet} factory={f} sheet={sheet} open={setSheet} close={closeSheet}
+          onUseModel={() => { closeSheet(); editRequest(); }} />}
       </div>
     </MotionConfig>
   );

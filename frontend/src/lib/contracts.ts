@@ -3,6 +3,7 @@ import {
   axes,
   checkStages,
   modelIssues,
+  providerNames,
   referenceViews,
   type Plan,
   type Concept,
@@ -295,6 +296,7 @@ function validRouting(v: unknown): v is ModelRouting {
   return (
     record(v) &&
     routingMode(v.mode) &&
+    (v.provider === undefined || v.provider === "single" || providerNames.some((p) => p === v.provider)) &&
     Array.isArray(v.targets) &&
     v.targets.length === 2 &&
     v.targets.every(
@@ -306,16 +308,31 @@ function validRouting(v: unknown): v is ModelRouting {
     )
   );
 }
+function modelOptions(v: unknown): v is Record<string, unknown> {
+  return record(v) && routingMode(v.routing) && string(v.base_url) && string(v.worker_url) &&
+    modelId(v.planner_model) && modelId(v.worker_model) && flag(v.json_mode) && natural(v.max_tokens) &&
+    !["api_key", "openai_api_key", "anthropic_api_key"].some((k) => k in v);
+}
 export function connection(v: unknown): v is Connection {
   if (
     !record(v) ||
     !validRouting(v.routing) ||
-    v.routing.mode !== "aihubmix" ||
     !maybeText(v.model) ||
     (v.source !== "none" && v.source !== "environment" && v.source !== "session" && v.source !== "unavailable") ||
     Boolean(v.model) !== (v.source === "session" || v.source === "environment") ||
-    !v.routing.targets.every((t) => t.configured === Boolean(v.model))
+    v.routing.targets.every((t) => t.configured) !== Boolean(v.model)
   ) return false;
+  const { config, presets, routing } = v;
+  if (!modelOptions(config) || !record(presets) || config.routing !== routing.mode ||
+    config.provider !== routing.provider || !routing.provider ||
+    config.planner_model !== routing.targets[0].model || config.worker_model !== routing.targets[1].model ||
+    config.has_key !== Boolean(v.model) || !flag(config.checked) ||
+    !flag(config.has_openai_key) || !flag(config.has_anthropic_key) ||
+    (config.revision !== null && !id(config.revision)) ||
+    !providerNames.every((name) => {
+      const p = presets[name];
+      return modelOptions(p) && p.provider === name && p.routing !== "single" && positiveInt(p.max_tokens);
+    })) return false;
   const saved = v.candidate;
   if (saved != null && (!record(saved) || !id(saved.id) || !natural(saved.expires) ||
       !natural(saved.verified) || saved.verified > 2 ||

@@ -26,10 +26,47 @@ export type Spec = {
   concept?: Concept;
 };
 export type ModelRole = "planner" | "worker";
+export const providerNames = ["aihubmix", "openrouter", "direct", "custom"] as const;
+export type ProviderName = (typeof providerNames)[number];
+export const providerLabels: Record<ProviderName, string> = {
+  aihubmix: "AiHubMix",
+  openrouter: "OpenRouter",
+  direct: "官方直连",
+  custom: "自定义聚合网关",
+};
 export type ModelRoute = { role: ModelRole; model: string; configured: boolean };
 export type ModelRouting = {
   mode: "aihubmix" | "direct" | "gateway" | "single";
+  provider?: ProviderName | "single";
   targets: ModelRoute[];
+};
+export type ModelOptions = {
+  base_url: string;
+  planner_model: string;
+  worker_model: string;
+  json_mode: boolean;
+  max_tokens: number;
+};
+export type ProviderPreset = ModelOptions & {
+  provider: ProviderName;
+  routing: Exclude<ModelRouting["mode"], "single">;
+  worker_url: string;
+};
+export type ActiveConfig = ModelOptions & {
+  provider: ProviderName | "single";
+  routing: ModelRouting["mode"];
+  worker_url: string;
+  revision: string | null;
+  checked: boolean;
+  has_key: boolean;
+  has_openai_key: boolean;
+  has_anthropic_key: boolean;
+};
+export type ProviderInput = ModelOptions & {
+  provider: ProviderName;
+  api_key?: string;
+  openai_api_key?: string;
+  anthropic_api_key?: string;
 };
 export const routingLabels: Record<ModelRouting["mode"], string> = {
   aihubmix: "AiHubMix",
@@ -38,7 +75,7 @@ export const routingLabels: Record<ModelRouting["mode"], string> = {
   single: "单模型",
 };
 
-export type ConnectionAction = "configure" | "stage" | "resume" | "restart" | "discard" |
+export type ConnectionAction = "probe" | "save" | "configure" | "stage" | "resume" | "restart" | "discard" |
   "retest" | "local" | "cancel" | "forget";
 export const checkStages = ["reload", "planner", "worker", "geometry", "repair", "save", "done"] as const;
 export type CheckStage = (typeof checkStages)[number];
@@ -74,6 +111,8 @@ export type ConnectionCheck = {
 };
 export type Connection = {
   source: "none" | "session" | "environment" | "unavailable";
+  config: ActiveConfig;
+  presets: Record<ProviderName, ProviderPreset>;
   candidate?: { id: string; expires: number; verified: 0 | 1 | 2 } | null;
   routing: ModelRouting;
   model: string | null;
