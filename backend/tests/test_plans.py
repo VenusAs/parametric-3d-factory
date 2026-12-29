@@ -278,6 +278,7 @@ def test_jpeg_metadata_removed_and_visual_data_stays_in_planner_message():
     pixels = base64.b64decode(encoded.split(",")[1])
     assert b"private description" not in pixels
     with Image.open(io.BytesIO(pixels)) as cleaned:
+        assert cleaned.format == "JPEG" and cleaned.mode == "RGB"
         assert cleaned.size == (200, 200) and not cleaned.getexif()
     with pytest.raises(ValueError):
         references.image_url(print_reference(1601))
@@ -290,6 +291,15 @@ def test_jpeg_metadata_removed_and_visual_data_stays_in_planner_message():
         PlanInput(prompt=PROMPT, images=[photo] * 4)
     with pytest.raises(ValidationError):
         PlanInput(mode="reinforce", parent_id="a" * 32, images=[photo])
+
+
+@pytest.mark.parametrize(("mode", "fmt"), [("RGBA", "PNG"), ("I", "TIFF")])
+def test_reference_api_requires_browser_conversion_to_jpeg(mode, fmt):
+    raw = io.BytesIO()
+    Image.new(mode, (48, 48)).save(raw, format=fmt)
+    photo = references.Reference(view="正面", data=base64.b64encode(raw.getvalue()).decode())
+    with pytest.raises(ValueError, match="参考图无法解码"):
+        references.image_url(photo)
 
 
 async def test_invalid_uploads_are_bounded_and_not_echoed(client):

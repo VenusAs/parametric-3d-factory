@@ -64,10 +64,18 @@ jobs:
 
   compose:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: cp .env.example .env
       - run: docker compose config --quiet
+      - name: Start the CAD kernel from owner-only source files
+        run: |
+          chmod 0600 backend/app/*.py
+          docker compose up -d --build --wait --wait-timeout 240 kernel
+          docker compose exec -T kernel python -c 'import os; assert os.geteuid() != 0'
+      - name: Show kernel startup errors
+        if: failure()
+        run: docker compose logs --tail 80 kernel
