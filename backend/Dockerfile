@@ -32,7 +32,8 @@ RUN pip install --no-cache-dir --retries 5 --only-binary=:all: -r kernel.txt \
     && python -c 'import igl.copyleft.cgal'
 # Keep the worker independent of web credentials, LLM clients and prompt updates.
 COPY app/__init__.py app/audit.py app/geometry.py app/inspection.py app/kernel.py app/materials.py app/program.py app/sandbox.py app/stress.py app/units.py app/strength.py app/wire.py ./app/
-RUN python -c 'import app.kernel'
+RUN chmod 0755 app && chmod 0644 app/*.py
 USER factory
+RUN python -c 'import app.kernel'
 ENV IGL_NUM_THREADS=1 KERNEL_SOCKET=/run/factory/cad.sock
 CMD ["python", "-m", "app.kernel"]
