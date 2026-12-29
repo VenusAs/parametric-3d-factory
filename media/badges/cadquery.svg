@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="122" height="22" viewBox="0 0 122 22" role="img" aria-label="CadQuery 2.8.0">
+  <title>CadQuery 2.8.0</title>
+  <rect width="122" height="22" fill="#394352" rx="5"/>
+  <path fill="#aa4808" d="M73 0h44q5 0 5 5v12q0 5-5 5h-44Z"/>
+  <g fill="white" font-size="12" font-family="Verdana,Arial,sans-serif" text-anchor="middle">
+    <text x="36.5" y="15">CadQuery</text>
+    <text x="97.5" y="15">2.8.0</text>
+  </g>
+</svg>
